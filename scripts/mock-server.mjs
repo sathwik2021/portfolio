@@ -11,6 +11,7 @@
  *   /garbage     200, HTML body                  -> must fall back
  *   /invalid     200, JSON missing/ wrongly typed required fields -> must fall back
  *   /unknowncat  200, sample + a "Robotics" project (unknown category gets a tab)
+ *   /ten         200, 10 projects (5 real + 5 synthetic) for wrap checks
  *   /nulls       200, one new pin with every nullable field null
  *   /fail        500                             -> must fall back
  *   anything else 404                            -> must fall back
@@ -64,6 +65,91 @@ export const UNKNOWN_CAT_PIN = {
   showRepoLink: true,
   showDemoLink: false,
 };
+
+/* /ten = the 5 real projects + 5 synthetic ones, for checking that hero
+   buttons and cards wrap cleanly with 10 projects at phone width. */
+export const TEN_EXTRA = [
+  {
+    id: "wrap-test-long-name",
+    name: "Very Long Project Name For Button Wrap Testing",
+    category: "Infra & Tooling",
+    tagline: null,
+    years: "2026",
+    featured: false,
+    stages: null,
+    description: "A synthetic project used only to check that hero buttons wrap at phone width.",
+    detail: null,
+    stack: ["Python", "Docker", "Kubernetes", "Terraform", "Prometheus", "Grafana", "Nginx", "PostgreSQL"],
+    repoUrl: "https://github.com/sathwik2021/wrap-test-long-name",
+    demoUrl: null,
+    showRepoLink: true,
+    showDemoLink: false,
+  },
+  {
+    id: "tiny",
+    name: "Tiny",
+    category: "Other",
+    tagline: null,
+    years: "2026",
+    featured: false,
+    stages: null,
+    description: null,
+    detail: null,
+    stack: [],
+    repoUrl: "https://github.com/sathwik2021/tiny",
+    demoUrl: null,
+    showRepoLink: true,
+    showDemoLink: false,
+  },
+  {
+    id: "pin-with-no-curation",
+    name: "pin-with-no-curation",
+    category: "Other",
+    tagline: null,
+    years: "2026",
+    featured: false,
+    stages: null,
+    description: null,
+    detail: null,
+    stack: ["Go"],
+    repoUrl: "https://github.com/sathwik2021/pin-with-no-curation",
+    demoUrl: null,
+    showRepoLink: true,
+    showDemoLink: false,
+  },
+  {
+    id: "vision-sandbox",
+    name: "Vision Sandbox",
+    category: "Computer Vision",
+    tagline: null,
+    years: "2026",
+    featured: false,
+    stages: ["Capture", "Annotate", "Train"],
+    description: "Synthetic vision experiments for layout testing.",
+    detail: null,
+    stack: ["Python", "OpenCV", "PyTorch"],
+    repoUrl: "https://github.com/sathwik2021/vision-sandbox",
+    demoUrl: null,
+    showRepoLink: true,
+    showDemoLink: false,
+  },
+  {
+    id: "data-cruncher",
+    name: "Data Cruncher",
+    category: "AI & NLP",
+    tagline: null,
+    years: "2025–2026",
+    featured: false,
+    stages: ["Ingest", "Clean", "Report"],
+    description: "Synthetic batch pipeline for layout testing.",
+    detail: null,
+    stack: ["Python", "Pandas"],
+    repoUrl: "https://github.com/sathwik2021/data-cruncher",
+    demoUrl: null,
+    showRepoLink: true,
+    showDemoLink: false,
+  },
+];
 
 function sample() {
   return JSON.parse(readFileSync(SAMPLE_PATH, "utf8"));
@@ -142,6 +228,11 @@ export function createMockServer() {
       return sendJson(res, 200, s);
     }
 
+    if (path === "/ten") {
+      const s = sample();
+      return sendJson(res, 200, { projects: s.projects.slice(0, 5).concat(TEN_EXTRA) });
+    }
+
     if (path === "/nulls") return sendJson(res, 200, { projects: [NULL_PIN] });
 
     if (path === "/fail") return sendJson(res, 500, { error: "internal error" });
@@ -154,7 +245,7 @@ export function createMockServer() {
 if (standalone) {
   const PORT = 8099;
   createMockServer().listen(PORT, "127.0.0.1", () => {
-    process.stdout.write(`mock projects API on http://127.0.0.1:${PORT}/ok  (modes: /ok /extra /empty /slow /garbage /invalid /unknowncat /nulls /fail)\n`);
+    process.stdout.write(`mock projects API on http://127.0.0.1:${PORT}/ok  (modes: /ok /extra /empty /slow /garbage /invalid /unknowncat /ten /nulls /fail)\n`);
     process.stdout.write(`every response carries Access-Control-Allow-Origin: *; each request is logged as "METHOD /path" below\n`);
   });
 }

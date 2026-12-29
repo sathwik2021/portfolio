@@ -21,6 +21,7 @@ import {
   projectsReducer,
   validateProjectsPayload,
 } from "../src/projects-api.js";
+import { PERSONAL_HERO, HERO_OVERRIDES, buildHeroProfiles } from "../src/hero-profiles.js";
 
 const SAMPLE_PATH = fileURLToPath(
   new URL("../../portfolio-engine/contract/sample-projects.json", import.meta.url)
@@ -228,6 +229,173 @@ await check("NEW PIN with all nulls: accepted; null/empty fields are exactly wha
   assert.ok(!p.stack || p.stack.length === 0, "chips hidden");
   assert.ok(p.repoUrl, "repo link shown (showRepoLink=true)");
   assert.equal(effectiveCategory("Other", buildCategoryTabs(res.projects)), "Other");
+});
+
+await check("HERO: the five overrides keep the approved wording exactly (frozen)", () => {
+  assert.deepEqual(HERO_OVERRIDES, {
+    nexus: {
+      name: "NexusAI Bot",
+      title: "Multimodal AI Chatbot & Provider Failover",
+      summary:
+        "A resilient full-stack chatbot featuring automatic fallback between Groq, Gemini, and Ollama APIs. Streams response tokens via Server-Sent Events (SSE) and ingests PDF documents using PyMuPDF.",
+      stats: [
+        { label: "FAILOVER ENGINE", value: "Groq <-> Gemini <-> Ollama" },
+        { label: "STREAMING", value: "Server-Sent Events (SSE)" },
+        { label: "DATABASE", value: "Normalized MySQL with SQLAlchemy" },
+        { label: "ADVERSARIAL", value: "Stress-tested against model downtime" },
+      ],
+      bgText: ["NEXUS", "AI BOT"],
+    },
+    manga: {
+      name: "Manga Pipeline",
+      title: "3-Stage GPU Text-to-Manga Generator",
+      summary:
+        "A multi-stage GPU system: Gemini extracts narrative beats from story text, a 20-rule layout engine composes page panels, and a LoRA fine-tuned Stable Diffusion 1.5 renders each panel.",
+      stats: [
+        { label: "DATASET", value: "Manga109 (15,500 Training Steps)" },
+        { label: "HARDWARE", value: "Kaggle Dual-T4 GPUs" },
+        { label: "LAYOUT ENGINE", value: "20-Rule Composition Algorithm" },
+        { label: "FRAMEWORK", value: "PyTorch, Diffusers, OpenCV" },
+      ],
+      bgText: ["MANGA", "LORA SD"],
+    },
+    codex: {
+      name: "Codex Council",
+      title: "Multi-Agent Code Review & Consensus Engine",
+      summary:
+        "An autonomous multi-agent system where specialized AI agents debate, critique, and refactor code until reaching consensus on correctness, security, and performance.",
+      stats: [
+        { label: "ENGINE", value: "Multi-Agent Consensus Loop" },
+        { label: "CRITIQUE", value: "Automated Code & Security Review" },
+        { label: "ORCHESTRATION", value: "Python & Agent Workflows" },
+        { label: "STATUS", value: "Active Autonomous Project" },
+      ],
+      bgText: ["CODEX", "COUNCIL"],
+    },
+    cctv: {
+      name: "Smart CCTV Tracker",
+      title: "Multi-Video Object Tracking with YOLOv8 & CSRT",
+      summary:
+        "A tracker that follows one target across multiple video files, combining YOLOv8 detection with OpenCV trackers and recovering the target when it is lost.",
+      stats: [
+        { label: "DETECTION", value: "YOLOv8 (Ultralytics)" },
+        { label: "TRACKERS", value: "CSRT / KCF / MOSSE" },
+        { label: "RECOVERY", value: "YOLO + Histogram Matching" },
+        { label: "PERSISTENCE", value: "State Saved Between Runs" },
+      ],
+      bgText: ["SMART", "CCTV"],
+    },
+    "trtllm-ui": {
+      name: "TensorRT-LLM Control Panel",
+      title: "Localhost GPU Inference Orchestrator",
+      summary:
+        "A FastAPI control panel for running TensorRT-LLM locally: model discovery, Docker deployment lifecycle, GPU polling, and command generation — no cloud, no auth surface exposed.",
+      stats: [
+        { label: "BACKEND", value: "FastAPI, Uvicorn" },
+        { label: "DEPLOYMENT", value: "Docker Lifecycle Management" },
+        { label: "SCOPE", value: "Diagnostics, GPU Polling, Chat/Test UI" },
+        { label: "SECURITY", value: "Localhost-Only, No Auth Exposed" },
+      ],
+      bgText: ["TRT", "LLM"],
+    },
+  });
+});
+
+await check("HERO: personal profile stays first and outside the builder; five projects in card order", () => {
+  assert.equal(PERSONAL_HERO.id, "sathwik");
+  assert.equal(PERSONAL_HERO.name, "Peechara Sathwik");
+  const heroes = buildHeroProfiles(FALLBACK_PROJECTS);
+  assert.deepEqual(heroes.map((h) => h.id), ["nexus", "manga", "codex", "cctv", "trtllm-ui"]);
+  assert.ok(!heroes.some((h) => h.id === "sathwik"), "personal profile is not built from projects");
+  const full = [PERSONAL_HERO, ...heroes];
+  assert.equal(full[0].id, "sathwik");
+  assert.equal(full.length, 6);
+  for (const h of full) {
+    assert.ok(h.name && typeof h.name === "string", "every profile has a name");
+    for (const k of ["title", "summary", "stats", "bgText", "stack"]) {
+      assert.ok(k in h, `${h.id} must carry ${k} (null = hidden)`);
+    }
+  }
+});
+
+await check("HERO: new pin with all nulls -> name only, no title/summary/stats/watermark", () => {
+  const pin = {
+    id: "brand-new-pin",
+    name: "brand-new-pin",
+    category: "Other",
+    tagline: null,
+    years: "2026",
+    featured: false,
+    stages: null,
+    description: null,
+    detail: null,
+    stack: [],
+    repoUrl: "https://github.com/sathwik2021/brand-new-pin",
+    demoUrl: null,
+    showRepoLink: true,
+    showDemoLink: false,
+  };
+  const [h] = buildHeroProfiles([pin]);
+  assert.equal(h.name, "brand-new-pin");
+  assert.equal(h.title, null);
+  assert.equal(h.summary, null);
+  assert.equal(h.stats, null);
+  assert.equal(h.bgText, null);
+  assert.deepEqual(h.stack, []);
+});
+
+await check("HERO: uncured pin uses description + stack only — nothing invented", () => {
+  const pin = {
+    id: "batch-cleanup",
+    name: "Batch Cleanup",
+    category: "Other",
+    tagline: null,
+    years: "2026",
+    featured: false,
+    stages: null,
+    description: "Removes stale artifacts from a build cache.",
+    detail: null,
+    stack: ["Python", "SQLite"],
+    repoUrl: "https://github.com/sathwik2021/batch-cleanup",
+    demoUrl: null,
+    showRepoLink: true,
+    showDemoLink: false,
+  };
+  const [h] = buildHeroProfiles([pin]);
+  assert.equal(h.summary, "Removes stale artifacts from a build cache.");
+  assert.deepEqual(h.stack, ["Python", "SQLite"]);
+  assert.equal(h.title, null, "no invented title");
+  assert.equal(h.stats, null, "no invented stats");
+  assert.equal(h.bgText, null, "no invented watermark");
+});
+
+await check("HERO: overridden projects show their stats, never stack chips", () => {
+  for (const h of buildHeroProfiles(FALLBACK_PROJECTS)) {
+    assert.ok(Array.isArray(h.stats) && h.stats.length === 4, `${h.id} must keep 4 stats`);
+    assert.equal(h.stack, null, `${h.id} must not show chips`);
+  }
+});
+
+await check("CSS: hero buttons wrap (flex-wrap + gap) and cap at container width", () => {
+  const src = readFileSync(fileURLToPath(new URL("../portfolio.jsx", import.meta.url)), "utf8");
+  /* anchored: the rule at line start, not `.pf-animate-start .pf-mt-selector {` */
+  const sel = src.match(/^\s*\.pf-mt-selector\s*\{[^}]*\}/m);
+  assert.ok(sel, ".pf-mt-selector rule missing");
+  assert.match(sel[0], /flex-wrap:\s*wrap/, "selector must wrap rows");
+  assert.match(sel[0], /gap:\s*10px/, "selector needs row/column gap");
+  const tab = src.match(/^\s*\.pf-mt-tab\s*\{[^}]*\}/m);
+  assert.ok(tab, ".pf-mt-tab rule missing");
+  assert.match(tab[0], /max-width:\s*100%/, "tabs must not overflow at phone width");
+});
+
+await check("MOCK /ten: 10 valid projects -> 10 hero profiles", async () => {
+  const res = await loadProjects({ url: `${BASE}/ten` });
+  assert.equal(res.source, "api", res.error);
+  assert.equal(res.projects.length, 10);
+  const heroes = buildHeroProfiles(res.projects);
+  assert.equal(heroes.length, 10);
+  assert.ok(heroes.some((h) => h.name === "Very Long Project Name For Button Wrap Testing"));
+  assert.ok(heroes.some((h) => h.name === "Tiny" && h.summary === null && h.stats === null));
 });
 
 await check("COUNT LINE: numerals, pluralisation, pipelines = projects with stages", () => {

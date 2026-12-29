@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import useProjects from "./src/useProjects.js";
 import { buildCategoryTabs, effectiveCategory, projectCountLine } from "./src/projects-api.js";
+import { PERSONAL_HERO, buildHeroProfiles } from "./src/hero-profiles.js";
 
 /* ---------------------------------------------------------------------- */
 /*  DATA — pulled from resume + github.com/sathwik2021                    */
@@ -42,78 +43,9 @@ const PROFILE = {
   localResume: "/Peechara_Sathwik_Resume.pdf",
 };
 
-const CHARACTER_PROFILES = [
-  {
-    id: "sathwik",
-    name: "Peechara Sathwik",
-    title: "Python Developer — AI & Data Analytics",
-    summary: "I build AI systems that talk to each other. Chatbots that fail over between model providers, pipelines that turn a prompt into a manga panel, agents that argue about your code until it's right. NLP, computer vision, and the backend plumbing that keeps it all running.",
-    image: "/sathwik_cutout.png",
-    stats: [
-      { label: "PRIMARY STACK", value: "Python, Flask, PyMuPDF, SQLAlchemy" },
-      { label: "AI PIPELINE", value: "Groq + Gemini Failover, SSE Streaming" },
-      { label: "FINE-TUNED LORA", value: "15,500 Steps on Kaggle Dual-T4 GPUs" },
-      { label: "STATUS", value: "Available for Internships & Full-Time" },
-    ],
-    bgText: ["PEECHARA", "SATHWIK"],
-  },
-  {
-    id: "nexus",
-    name: "NexusAI Bot",
-    title: "Multimodal AI Chatbot & Provider Failover",
-    summary: "A resilient full-stack chatbot featuring automatic fallback between Groq, Gemini, and Ollama APIs. Streams response tokens via Server-Sent Events (SSE) and ingests PDF documents using PyMuPDF.",
-    image: "/logo.png",
-    stats: [
-      { label: "FAILOVER ENGINE", value: "Groq <-> Gemini <-> Ollama" },
-      { label: "STREAMING", value: "Server-Sent Events (SSE)" },
-      { label: "DATABASE", value: "Normalized MySQL with SQLAlchemy" },
-      { label: "ADVERSARIAL", value: "Stress-tested against model downtime" },
-    ],
-    bgText: ["NEXUS", "AI BOT"],
-  },
-  {
-    id: "manga",
-    name: "Manga Pipeline",
-    title: "3-Stage GPU Text-to-Manga Generator",
-    summary: "A multi-stage GPU system: Gemini extracts narrative beats from story text, a 20-rule layout engine composes page panels, and a LoRA fine-tuned Stable Diffusion 1.5 renders each panel.",
-    image: "/logo.png",
-    stats: [
-      { label: "DATASET", value: "Manga109 (15,500 Training Steps)" },
-      { label: "HARDWARE", value: "Kaggle Dual-T4 GPUs" },
-      { label: "LAYOUT ENGINE", value: "20-Rule Composition Algorithm" },
-      { label: "FRAMEWORK", value: "PyTorch, Diffusers, OpenCV" },
-    ],
-    bgText: ["MANGA", "LORA SD"],
-  },
-  {
-    id: "codex",
-    name: "Codex Council",
-    title: "Multi-Agent Code Review & Consensus Engine",
-    summary: "An autonomous multi-agent system where specialized AI agents debate, critique, and refactor code until reaching consensus on correctness, security, and performance.",
-    image: "/logo.png",
-    stats: [
-      { label: "ENGINE", value: "Multi-Agent Consensus Loop" },
-      { label: "CRITIQUE", value: "Automated Code & Security Review" },
-      { label: "ORCHESTRATION", value: "Python & Agent Workflows" },
-      { label: "STATUS", value: "Active Autonomous Project" },
-    ],
-    bgText: ["CODEX", "COUNCIL"],
-  },
-  {
-    id: "trtllm",
-    name: "TensorRT-LLM Control Panel",
-    title: "Localhost GPU Inference Orchestrator",
-    summary: "A FastAPI control panel for running TensorRT-LLM locally: model discovery, Docker deployment lifecycle, GPU polling, and command generation — no cloud, no auth surface exposed.",
-    image: "/logo.png",
-    stats: [
-      { label: "BACKEND", value: "FastAPI, Uvicorn" },
-      { label: "DEPLOYMENT", value: "Docker Lifecycle Management" },
-      { label: "SCOPE", value: "Diagnostics, GPU Polling, Chat/Test UI" },
-      { label: "SECURITY", value: "Localhost-Only, No Auth Exposed" },
-    ],
-    bgText: ["TRT", "LLM"],
-  },
-];
+/* CHARACTER_PROFILES removed: hero buttons/panels are now built from the
+   same projects array as the cards — see src/hero-profiles.js
+   (PERSONAL_HERO first, then HERO_OVERRIDES / contract data per project). */
 
 const ENGINEERING_PILLARS = [
   {
@@ -279,13 +211,16 @@ export default function Portfolio() {
   const [pageLoaded, setPageLoaded] = useState(false);
   const [loaderDone, setLoaderDone] = useState(false);
 
-  const currentChara = CHARACTER_PROFILES.find((c) => c.id === activeCharaId) || CHARACTER_PROFILES[0];
-  const [charaImg, setCharaImg] = useState(currentChara.image);
+  /* API when configured, fallback otherwise — one source, never mixed.
+     The fallback is what renders while the request is pending. */
+  const { projects, source } = useProjects();
 
-  useEffect(() => {
-    const c = CHARACTER_PROFILES.find((item) => item.id === activeCharaId);
-    if (c) setCharaImg(c.image);
-  }, [activeCharaId]);
+  /* Hero buttons/panels come from the SAME projects array as the cards:
+     the personal profile stays first, then one profile per project. If a
+     selected project ever disappears, the view falls back to the first
+     (personal) profile instead of a blank panel. */
+  const heroProfiles = [PERSONAL_HERO, ...buildHeroProfiles(projects)];
+  const currentChara = heroProfiles.find((c) => c.id === activeCharaId) || heroProfiles[0];
 
   // Fast stylish Logo Preloader sequence
   useEffect(() => {
@@ -298,10 +233,6 @@ export default function Portfolio() {
     setMenuOpen(false);
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
   };
-
-  /* API when configured, fallback otherwise — one source, never mixed.
-     The fallback is what renders while the request is pending. */
-  const { projects, source } = useProjects();
 
   /* Tabs built from the data: "All", today's order, new categories after. */
   const categoryTabs = buildCategoryTabs(projects);
@@ -598,6 +529,7 @@ export default function Portfolio() {
           padding: 8px 18px; border-radius: 6px; cursor: pointer;
           transition: all 0.25s ease; display: flex; align-items: center; gap: 6px;
           position: relative;
+          max-width: 100%; /* long project names shrink/wrap instead of overflowing */
         }
         .pf-mt-tab::before {
           content: "//";
@@ -1018,16 +950,18 @@ export default function Portfolio() {
 
       {/* MARRIAGE TOXIN STYLED HERO & CHARACTER SHOWCASE */}
       <header className={`pf-hero pf-wrap pf-mt-hero ${loaderDone ? "pf-animate-start" : ""}`}>
-        {/* Giant Watermark Background Typography */}
-        <div className="pf-mt-bg-watermark pf-watermark-entrance">
-          {currentChara.bgText.map((t, idx) => (
-            <div key={idx}>{t}</div>
-          ))}
-        </div>
+        {/* Giant Watermark Background Typography — only when the profile has one */}
+        {currentChara.bgText && (
+          <div className="pf-mt-bg-watermark pf-watermark-entrance">
+            {currentChara.bgText.map((t, idx) => (
+              <div key={idx}>{t}</div>
+            ))}
+          </div>
+        )}
 
-        {/* Character Selector Tabs */}
+        {/* Character Selector Tabs — personal profile first, then one per project */}
         <div className="pf-mt-selector">
-          {CHARACTER_PROFILES.map((chara) => (
+          {heroProfiles.map((chara) => (
             <button
               key={chara.id}
               className={`pf-mt-tab ${activeCharaId === chara.id ? "active" : ""}`}
@@ -1042,11 +976,11 @@ export default function Portfolio() {
           {/* Left Column: Character Data — key forces fast 0.25s re-mount animation on tab change */}
           <div key={activeCharaId} className="pf-mt-data pf-hero-entrance pf-mt-data-anim">
             <h1 className="pf-mt-name">{currentChara.name}</h1>
-            <div className="pf-mt-role">{currentChara.title}</div>
+            {currentChara.title && <div className="pf-mt-role">{currentChara.title}</div>}
 
             <div className="pf-mt-divider" />
 
-            <p className="pf-summary">{currentChara.summary}</p>
+            {currentChara.summary && <p className="pf-summary">{currentChara.summary}</p>}
 
             <div className="pf-hero-ctas">
               <a className="pf-btn-primary" href={`mailto:${PROFILE.email}`}>
@@ -1060,15 +994,29 @@ export default function Portfolio() {
               </a>
             </div>
 
-            {/* Character Specs Grid */}
-            <div className="pf-mt-stats-grid">
-              {currentChara.stats.map((st) => (
-                <div key={st.label} className="pf-mt-stat-card">
-                  <div className="pf-mt-stat-label">{st.label}</div>
-                  <div className="pf-mt-stat-value">{st.value}</div>
+            {/* Character Specs Grid — overrides only; a new project with no
+                curation gets its stack as chips instead, and nulls hide. */}
+            {currentChara.stats && currentChara.stats.length > 0 ? (
+              <div className="pf-mt-stats-grid">
+                {currentChara.stats.map((st) => (
+                  <div key={st.label} className="pf-mt-stat-card">
+                    <div className="pf-mt-stat-label">{st.label}</div>
+                    <div className="pf-mt-stat-value">{st.value}</div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              currentChara.stack &&
+              currentChara.stack.length > 0 && (
+                <div className="pf-stack">
+                  {currentChara.stack.map((s) => (
+                    <span key={s} className="pf-chip">
+                      {s}
+                    </span>
+                  ))}
                 </div>
-              ))}
-            </div>
+              )
+            )}
           </div>
 
           {/* Right Column: Person Cutout */}
