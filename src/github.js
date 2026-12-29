@@ -1,0 +1,133 @@
+// github.js — minimal GitHub client (GraphQL pin list + REST per-repo check)
+// with an INJECTED fetch so tests run against a mock. No sleeping anywhere:
+// 429/5xx only produce a recorded reason + retryAfterSeconds.
+//
+// Trust rules (user change 4, round 1):
+//   * the pin list is trusted only on HTTP 200 with an EMPTY errors array —
+//     a 200 containing errors is a FAILURE, never an unpin;
+//   * 401 / 403 / 429 / 5xx / network errors change nothing by themselves;
+//   * direct per-repo checks run WHATEVER the pin-list result (privacy beats
+//     availability) and the returned repo id must match the expected one —
+//     on mismatch nothing changes for that repo, and it is recorded.
+//
+// NOTE (recorded, not hidden): the REST check uses /repositories/{id}. With a
+// public-only PAT a repo that turned private returns 404 (GitHub hides private
+// repos as 404), so 404 is recorded as reason 'deleted' even when the real
+// cause may be privacy — the project is unpublished either way.
+
+export const PIN_QUERY = `query($login: String!) {
+  user(login: $login) {
+    pinnedItems(first: 100, types: [REPOSITORY]) {
+      nodes {
+        ... on Repository {
+          databaseId
+          nameWithOwner
+          name
+          url
+          homepage
+          description
+          defaultBranchRef { name oid }
+          createdAt
+          pushedAt
+          repositoryTopics { nodes { topic { name } } }
+        }
+      }
+      pageInfo { hasNextPage }
+    }
+  }
+}`;
+
+function parseRetryAfter(res) {
+  const v = res?.headers?.get?.('retry-after');
+  if (!v) return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+}
+
+export function createGitHub({
+  fetchImpl = globalThis.fetch,
+  token = null,
+  login = 'sathwik2021',
+  apiBase = 'https://api.github.com',
+  graphqlUrl = 'https://api.github.com/graphql',
+} = {}) {
+  const baseHeaders = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'portfolio-engine',
+    'X-GitHub-Api-Version': '2022-11-28',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+
+  // -> { ok:true, items, hasNextPage } | { ok:false, reason, status?, retryAfterSeconds? }
+  async function pinnedList() {
+    let res;
+    try {
+      res = await fetchImpl(graphqlUrl, {
+        method: 'POST',
+        headers: { ...baseHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: PIN_QUERY, variables: { login } }),
+      });
+    } catch {
+      return { ok: false, reason: 'network_error' };
+    }
+    if (!res.ok) return { ok: false, reason: `http_${res.status}`, status: res.status, retryAfterSeconds: parseRetryAfter(res) };
+    let body;
+    try { body = await res.json(); } catch { return { ok: false, reason: 'bad_json', status: res.status }; }
+    // 200 WITH errors = failure, never an unpin (even if data is present).
+    if (Array.isArray(body?.errors) && body.errors.length > 0) {
+      return { ok: false, reason: 'graphql_errors', messages: body.errors.map((e) => e.message) };
+    }
+    const pinned = body?.data?.user?.pinnedItems;
+    if (!pinned || !Array.isArray(pinned.nodes)) return { ok: false, reason: 'bad_shape' };
+    const items = pinned.nodes
+      .filter((n) => n && typeof n.databaseId === 'number')
+      .map((n) => ({
+        databaseId: n.databaseId,
+        nameWithOwner: n.nameWithOwner,
+        name: n.name,
+        url: n.url,
+        homepage: n.homepage ?? null,
+        description: n.description ?? null,
+        defaultBranch: n.defaultBranchRef?.name ?? null,
+        headSha: n.defaultBranchRef?.oid ?? null,
+        createdAt: n.createdAt ?? null,
+        pushedAt: n.pushedAt ?? null,
+        topics: (n.repositoryTopics?.nodes ?? []).map((t) => t?.topic?.name).filter(Boolean),
+      }));
+    return { ok: true, items, hasNextPage: !!pinned?.pageInfo?.hasNextPage };
+  }
+
+  // -> { kind:'ok', repo } | { kind:'not_found' } | { kind:'id_mismatch', returnedId }
+  //    | { kind:'http_error', status, retryAfterSeconds? }
+  async function repoById(repoId) {
+    let res;
+    try {
+      res = await fetchImpl(`${apiBase}/repositories/${repoId}`, { headers: baseHeaders });
+    } catch {
+      return { kind: 'http_error', status: 0 };
+    }
+    if (res.status === 404) return { kind: 'not_found' };
+    if (!res.ok) return { kind: 'http_error', status: res.status, retryAfterSeconds: parseRetryAfter(res) };
+    let body;
+    try { body = await res.json(); } catch { return { kind: 'http_error', status: res.status }; }
+    if (body.id !== repoId) return { kind: 'id_mismatch', returnedId: body.id };
+    return {
+      kind: 'ok',
+      repo: {
+        id: body.id,
+        private: !!body.private,
+        fullName: body.full_name ?? null,
+        name: body.name ?? null,
+        htmlUrl: body.html_url ?? null,
+        homepage: body.homepage ?? null,
+        description: body.description ?? null,
+        defaultBranch: body.default_branch ?? null,
+        createdAt: body.created_at ?? null,
+        pushedAt: body.pushed_at ?? null,
+        topics: Array.isArray(body.topics) ? body.topics : [],
+      },
+    };
+  }
+
+  return { pinnedList, repoById };
+}

@@ -6,7 +6,8 @@
   "description": "Self-updating portfolio engine (backend repo). Step 4: API contract and database schema.",
   "scripts": {
     "migrate": "node scripts/run-migrations.mjs",
-    "validate": "node scripts/validate-sample.mjs"
+    "validate": "node scripts/validate-sample.mjs",
+    "test": "node scripts/test-engine.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.4",
