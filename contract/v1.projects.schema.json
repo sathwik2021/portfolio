@@ -1,0 +1,106 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:portfolio-engine:schema:v1-projects",
+  "title": "GET /v1/projects response",
+  "description": "Versioned API contract between portfolio-engine and the Portfolio frontend. Contains PUBLISHED display fields only. Internal engine state (attempt counts, next_retry_at, daily model counters, lease tokens, kill switch, publish/unpublish state, repo ids, evidence) must never appear here; additionalProperties:false rejects it if it does. Fallback rule for every display field: curated value if present, else automatic fallback, else null and the UI hides it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["projects"],
+  "properties": {
+    "projects": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/project" }
+    }
+  },
+  "definitions": {
+    "project": {
+      "type": "object",
+      "description": "One published project card. All keys are always present; unavailable display values are explicit null.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "category",
+        "tagline",
+        "years",
+        "featured",
+        "stages",
+        "description",
+        "detail",
+        "stack",
+        "repoUrl",
+        "demoUrl",
+        "showRepoLink",
+        "showDemoLink"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "Stable slug, never null: curated slug (former PROJECTS id, e.g. \"nexus\") else slugified GitHub repo name (e.g. \"Deep_Research\" -> \"deep-research\")."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Curated display name if present, else GitHub repo name. Never null."
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Curated free string if present, else \"Other\". Never null. No enum: the UI's filter tabs are a separate, UI-side concern."
+        },
+        "tagline": {
+          "type": ["string", "null"],
+          "description": "Curated only; no automatic fallback. null = no tagline = UI hides it."
+        },
+        "years": {
+          "type": "string",
+          "pattern": "^[0-9]{4}(–[0-9]{4})?$",
+          "description": "Curated text (e.g. \"2025–2026\") if present, else derived from GitHub created_at/pushed_at as \"YYYY\" or \"YYYY–YYYY\" (en dash). Never null."
+        },
+        "featured": {
+          "type": "boolean",
+          "description": "Curated flag, default false."
+        },
+        "stages": {
+          "type": ["array", "null"],
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Curated pipeline stage labels only. null = no stages = UI hides the pipeline."
+        },
+        "description": {
+          "type": ["string", "null"],
+          "description": "Chain: curated description, else model prose (optional layer), else GitHub description, else null = UI hides it."
+        },
+        "detail": {
+          "type": ["string", "null"],
+          "description": "Curated only; no automatic fallback. null = UI hides it."
+        },
+        "stack": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true,
+          "description": "Curated stack if present, else evidenced facts (file:line evidence, one technology per entry, capped at 8 by the engine). Never null; empty array = UI shows no chips."
+        },
+        "repoUrl": {
+          "type": "string",
+          "pattern": "^https://",
+          "description": "GitHub repository URL, always from the GitHub API. Never null for a published project."
+        },
+        "demoUrl": {
+          "type": ["string", "null"],
+          "pattern": "^https://",
+          "description": "Curated demo URL if present, else the GitHub repo homepage if it is a valid https URL, else null."
+        },
+        "showRepoLink": {
+          "type": "boolean",
+          "description": "Curated showRepoLink if set (null = show if the URL exists), resolved by the engine. false = UI hides the repo button."
+        },
+        "showDemoLink": {
+          "type": "boolean",
+          "description": "Curated showDemoLink if set (null = show if the URL exists), resolved by the engine. false = UI hides the demo button."
+        }
+      }
+    }
+  }
+}
