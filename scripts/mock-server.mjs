@@ -1,0 +1,147 @@
+/* Local mock of GET /v1/projects — step 5 test fixture. No dependencies.
+ *
+ * Run:  node scripts/mock-server.mjs            (listens on 127.0.0.1:8099)
+ * Then: $env:VITE_PROJECTS_API_URL='http://127.0.0.1:8099/ok'; npm run dev
+ *
+ * Modes (by URL path):
+ *   /ok          200, approved sample payload (6 projects)
+ *   /extra       200, sample + unknown extra keys (must be stripped, not rejected)
+ *   /empty       200, {"projects": []}          -> must fall back
+ *   /slow        200 after 12 s                  -> must time out (8 s) and fall back
+ *   /garbage     200, HTML body                  -> must fall back
+ *   /invalid     200, JSON missing/ wrongly typed required fields -> must fall back
+ *   /unknowncat  200, sample + a "Robotics" project (unknown category gets a tab)
+ *   /nulls       200, one new pin with every nullable field null
+ *   /fail        500                             -> must fall back
+ *   anything else 404                            -> must fall back
+ *
+ * The sample payload is read from the APPROVED contract in portfolio-engine
+ * (read-only) so the mock can never drift from it. */
+import http from "node:http";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const SAMPLE_PATH = fileURLToPath(
+  new URL("../../portfolio-engine/contract/sample-projects.json", import.meta.url)
+);
+
+const SLOW_MS = 12000; /* longer than the frontend's 8 s timeout */
+
+/* A newly pinned repo where every nullable display field is null. */
+export const NULL_PIN = {
+  id: "brand-new-pin",
+  name: "brand-new-pin",
+  category: "Other",
+  tagline: null,
+  years: "2026",
+  featured: false,
+  stages: null,
+  description: null,
+  detail: null,
+  stack: [],
+  repoUrl: "https://github.com/sathwik2021/brand-new-pin",
+  demoUrl: null,
+  showRepoLink: true,
+  showDemoLink: false,
+};
+
+export const UNKNOWN_CAT_PIN = {
+  id: "robot-arm-driver",
+  name: "Robot Arm Driver",
+  category: "Robotics",
+  tagline: "Serial driver for a 6-axis arm",
+  years: "2026",
+  featured: false,
+  stages: ["Serial Link", "Kinematics", "Safety Stop"],
+  description: "A small driver service for a 6-axis robot arm.",
+  detail: null,
+  stack: ["Python", "pyserial"],
+  repoUrl: "https://github.com/sathwik2021/robot-arm-driver",
+  demoUrl: null,
+  showRepoLink: true,
+  showDemoLink: false,
+};
+
+function sample() {
+  return JSON.parse(readFileSync(SAMPLE_PATH, "utf8"));
+}
+
+function sendJson(res, status, body) {
+  const text = JSON.stringify(body);
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(text);
+}
+
+export function createMockServer() {
+  return http.createServer((req, res) => {
+    const path = (req.url || "/").split("?")[0];
+
+    if (path === "/ok") return sendJson(res, 200, sample());
+
+    if (path === "/extra") {
+      const s = sample();
+      s.generated_at = "2026-12-29T00:00:00Z"; /* unknown top-level key */
+      s.projects = s.projects.map((p) => ({ ...p, repo_id: 123456, attempts: 3 })); /* unknown item keys */
+      return sendJson(res, 200, s);
+    }
+
+    if (path === "/empty") return sendJson(res, 200, { projects: [] });
+
+    if (path === "/slow") {
+      setTimeout(() => sendJson(res, 200, sample()), SLOW_MS);
+      return;
+    }
+
+    if (path === "/garbage") {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end("<html><body><h1>502 Bad Gateway</h1><p>upstream proxy error</p></body></html>");
+      return;
+    }
+
+    if (path === "/invalid") {
+      /* missing `detail`, `years` breaks the pattern, `featured` wrong type,
+         plus an internal key — all must reject the payload. */
+      return sendJson(res, 200, {
+        projects: [
+          {
+            id: "broken-pin",
+            name: "Broken Pin",
+            category: "Other",
+            tagline: null,
+            years: "soon",
+            featured: "yes",
+            stages: null,
+            description: null,
+            stack: [],
+            repoUrl: "https://github.com/sathwik2021/broken-pin",
+            demoUrl: null,
+            showRepoLink: true,
+            showDemoLink: false,
+            attempts: 3,
+          },
+        ],
+      });
+    }
+
+    if (path === "/unknowncat") {
+      const s = sample();
+      s.projects = s.projects.concat([UNKNOWN_CAT_PIN]);
+      return sendJson(res, 200, s);
+    }
+
+    if (path === "/nulls") return sendJson(res, 200, { projects: [NULL_PIN] });
+
+    if (path === "/fail") return sendJson(res, 500, { error: "internal error" });
+
+    return sendJson(res, 404, { error: "unknown mock mode" });
+  });
+}
+
+/* Standalone: node scripts/mock-server.mjs */
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+if (isMain) {
+  const PORT = 8099;
+  createMockServer().listen(PORT, "127.0.0.1", () => {
+    process.stdout.write(`mock projects API on http://127.0.0.1:${PORT}/ok  (modes: /ok /extra /empty /slow /garbage /invalid /unknowncat /nulls /fail)\n`);
+  });
+}

@@ -1,0 +1,239 @@
+/* Step 5 tests — run:  node scripts/test-projects-api.mjs
+ *
+ * Covers the user's requirement-5 matrix against a real local mock server:
+ * up, down, slow, invalid, unknown category, new pin with all nulls,
+ * plus: empty list falls back, no-URL = zero network, pending renders the
+ * fallback (replaced only by a valid API response), extra keys stripped,
+ * and the pure UI helpers (tabs, selection, count line).
+ * Exit code 0 = all passed. */
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { createMockServer } from "./mock-server.mjs";
+import {
+  DEFAULT_TIMEOUT_MS,
+  FALLBACK_PROJECTS,
+  buildCategoryTabs,
+  effectiveCategory,
+  initialState,
+  loadProjects,
+  projectCountLine,
+  projectsReducer,
+  validateProjectsPayload,
+} from "../src/projects-api.js";
+
+const SAMPLE_PATH = fileURLToPath(
+  new URL("../../portfolio-engine/contract/sample-projects.json", import.meta.url)
+);
+const sample = () => JSON.parse(readFileSync(SAMPLE_PATH, "utf8"));
+
+const results = [];
+async function check(name, fn) {
+  try {
+    await fn();
+    results.push({ name, ok: true });
+    process.stdout.write(`PASS  ${name}\n`);
+  } catch (e) {
+    results.push({ name, ok: false });
+    process.stdout.write(`FAIL  ${name}\n      ${String((e && e.message) || e).split("\n")[0]}\n`);
+  }
+}
+
+const server = createMockServer();
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const BASE = `http://127.0.0.1:${server.address().port}`;
+
+/* ------------------------------------------------------------------ */
+await check("fallback is contract-shaped (deep-equals approved sample[0..4])", () => {
+  const v = validateProjectsPayload({ projects: FALLBACK_PROJECTS });
+  assert.equal(v.ok, true, v.error);
+  assert.deepEqual(FALLBACK_PROJECTS, sample().projects.slice(0, 5));
+});
+
+await check("no API URL => fallback AND zero network requests (fetch spy never called)", async () => {
+  let calls = 0;
+  const spy = () => {
+    calls += 1;
+    throw new Error("fetch must not be called");
+  };
+  const res = await loadProjects({ url: "", fetchImpl: spy });
+  assert.equal(res.source, "fallback");
+  assert.equal(calls, 0, `fetch called ${calls} times`);
+  assert.equal(DEFAULT_TIMEOUT_MS, 8000);
+});
+
+await check("PENDING: fallback renders immediately; replaced only by a valid API response", async () => {
+  /* what the hook renders before anything resolves: */
+  const pendingState = initialState();
+  assert.equal(pendingState.source, "fallback");
+  assert.ok(pendingState.projects.length > 0, "page must never be blank while pending");
+
+  let settle;
+  const gate = new Promise((r) => (settle = r));
+  const inFlight = loadProjects({ url: `${BASE}/ok`, fetchImpl: () => gate });
+  const race = await Promise.race([
+    inFlight.then(() => "settled"),
+    new Promise((r) => setTimeout(() => r("pending"), 150)),
+  ]);
+  assert.equal(race, "pending", "request should still be in flight");
+  /* still the fallback state — nothing has been reset or blanked: */
+  assert.equal(pendingState.source, "fallback");
+
+  /* a valid API response arrives -> the reducer replaces the fallback: */
+  settle({ ok: true, status: 200, text: async () => JSON.stringify(sample()) });
+  const result = await inFlight;
+  const afterOk = projectsReducer(pendingState, { type: "loaded", result });
+  assert.equal(afterOk.source, "api");
+  assert.equal(afterOk.projects.length, 6);
+
+  /* an invalid/fallback result does NOT touch the state (same reference): */
+  const invalid = await loadProjects({ url: `${BASE}/garbage` });
+  const afterBad = projectsReducer(afterOk, { type: "loaded", result: invalid });
+  assert.equal(afterBad, afterOk, "fallback result must not replace API state");
+  const stillPending = projectsReducer(pendingState, { type: "loaded", result: invalid });
+  assert.equal(stillPending, pendingState, "fallback result must not replace fallback state");
+});
+
+await check("UP: /ok returns the approved sample -> source=api, 6 projects", async () => {
+  const res = await loadProjects({ url: `${BASE}/ok` });
+  assert.equal(res.source, "api");
+  assert.equal(res.error, null);
+  assert.equal(res.projects.length, 6);
+  assert.equal(res.projects[0].id, "nexus");
+});
+
+await check("extra unknown keys are STRIPPED, payload still accepted", async () => {
+  const res = await loadProjects({ url: `${BASE}/extra` });
+  assert.equal(res.source, "api", res.error);
+  assert.equal(res.projects.length, 6);
+  assert.ok(!("generated_at" in res), "top-level extra key must be stripped");
+  for (const p of res.projects) {
+    assert.ok(!("repo_id" in p) && !("attempts" in p), "item extra keys must be stripped");
+    assert.deepEqual(Object.keys(p).sort(), Object.keys(FALLBACK_PROJECTS[0]).sort());
+  }
+});
+
+await check("DOWN: connection refused -> fallback", async () => {
+  const dead = createMockServer();
+  await new Promise((r) => dead.listen(0, "127.0.0.1", r));
+  const deadBase = `http://127.0.0.1:${dead.address().port}`;
+  await new Promise((r) => dead.close(r));
+  const res = await loadProjects({ url: `${deadBase}/ok` });
+  assert.equal(res.source, "fallback");
+  assert.equal(res.projects, FALLBACK_PROJECTS);
+  assert.ok(res.error, "error should be recorded");
+});
+
+await check("HTTP 500 -> fallback; HTTP 404 (unknown mode) -> fallback", async () => {
+  const a = await loadProjects({ url: `${BASE}/fail` });
+  assert.equal(a.source, "fallback");
+  assert.match(a.error, /HTTP 500/);
+  const b = await loadProjects({ url: `${BASE}/no-such-mode` });
+  assert.equal(b.source, "fallback");
+  assert.match(b.error, /HTTP 404/);
+});
+
+await check("INVALID: HTML body -> fallback; wrong/missing required fields -> fallback", async () => {
+  const html = await loadProjects({ url: `${BASE}/garbage` });
+  assert.equal(html.source, "fallback");
+  assert.match(html.error, /not JSON/);
+  const bad = await loadProjects({ url: `${BASE}/invalid` });
+  assert.equal(bad.source, "fallback");
+  assert.ok(/missing|invalid|boolean/.test(bad.error), `unexpected error: ${bad.error}`);
+  assert.equal(bad.projects, FALLBACK_PROJECTS, "must be the whole fallback, never a mix");
+});
+
+await check("EMPTY but valid API list -> falls back (never an empty page)", async () => {
+  const res = await loadProjects({ url: `${BASE}/empty` });
+  assert.equal(res.source, "fallback");
+  assert.equal(res.projects, FALLBACK_PROJECTS);
+  assert.match(res.error, /empty/);
+});
+
+await check("UNKNOWN CATEGORY: Robotics project accepted; tabs keep today's order, extras after", async () => {
+  const res = await loadProjects({ url: `${BASE}/unknowncat` });
+  assert.equal(res.source, "api", res.error);
+  assert.equal(res.projects.length, 7);
+  assert.deepEqual(
+    buildCategoryTabs(res.projects),
+    ["All", "AI & NLP", "Computer Vision", "Infra & Tooling", "Other", "Robotics"]
+  );
+  /* fallback data alone reproduces today's three tabs: */
+  assert.deepEqual(
+    buildCategoryTabs(FALLBACK_PROJECTS),
+    ["All", "AI & NLP", "Computer Vision", "Infra & Tooling"]
+  );
+});
+
+await check("SELECTION: kept while the category exists; All only while it is gone; restored when back", () => {
+  const withRobotics = ["All", "AI & NLP", "Robotics"];
+  const withoutRobotics = ["All", "AI & NLP"];
+  assert.equal(effectiveCategory("Robotics", withRobotics), "Robotics");
+  /* category disappears -> view falls back to All (no blank list), state not touched: */
+  assert.equal(effectiveCategory("Robotics", withoutRobotics), "All");
+  /* category comes back -> the visitor's selection is honoured again: */
+  assert.equal(effectiveCategory("Robotics", withRobotics), "Robotics");
+  assert.equal(effectiveCategory("All", withRobotics), "All");
+});
+
+await check("NEW PIN with all nulls: accepted; null/empty fields are exactly what the UI hides", async () => {
+  const res = await loadProjects({ url: `${BASE}/nulls` });
+  assert.equal(res.source, "api", res.error);
+  const p = res.projects[0];
+  assert.equal(p.id, "brand-new-pin");
+  /* every guard the JSX applies, evaluated on the real payload: */
+  assert.ok(!p.tagline, "tagline hidden");
+  assert.ok(!p.stages || p.stages.length === 0, "pipeline hidden");
+  assert.ok(!p.description, "description hidden");
+  assert.ok(!p.detail, "detail hidden");
+  assert.ok(!p.demoUrl, "demo link hidden");
+  assert.ok(!p.stack || p.stack.length === 0, "chips hidden");
+  assert.ok(p.repoUrl, "repo link shown (showRepoLink=true)");
+  assert.equal(effectiveCategory("Other", buildCategoryTabs(res.projects)), "Other");
+});
+
+await check("COUNT LINE: numerals, pluralisation, pipelines = projects with stages", () => {
+  assert.equal(projectCountLine(FALLBACK_PROJECTS), "5 projects, 5 execution pipelines.");
+  /* sample has 6 projects but the fictional pin has stages:null -> 5 pipelines */
+  assert.equal(projectCountLine(sample().projects), "6 projects, 5 execution pipelines.");
+  assert.equal(
+    projectCountLine([{ stages: null }, { stages: [] }, { stages: ["A"] }]),
+    "3 projects, 1 execution pipeline."
+  );
+  assert.equal(projectCountLine([]), "0 projects, 0 execution pipelines.");
+});
+
+await check("VALIDATOR rejects missing keys, wrong types, bad patterns (strict contract)", () => {
+  const good = sample().projects[0];
+  const clone = (mut) => {
+    const c = JSON.parse(JSON.stringify({ projects: [good] }));
+    mut(c.projects[0]);
+    return validateProjectsPayload(c);
+  };
+  assert.equal(validateProjectsPayload("nope").ok, false);
+  assert.equal(validateProjectsPayload({}).ok, false);
+  assert.equal(validateProjectsPayload({ projects: {} }).ok, false);
+  assert.equal(clone((p) => delete p.detail).ok, false, "missing key must reject");
+  assert.equal(clone((p) => (p.featured = "yes")).ok, false, "wrong type must reject");
+  assert.equal(clone((p) => (p.years = "soon")).ok, false, "bad pattern must reject");
+  assert.equal(clone((p) => (p.repoUrl = "http://insecure")).ok, false, "non-https must reject");
+  assert.equal(clone((p) => (p.stack = "Python")).ok, false, "wrong stack type must reject");
+  assert.equal(clone((p) => (p.tagline = 42)).ok, false, "wrong tagline type must reject");
+});
+
+await check("SLOW: 12 s response vs 8 s timeout -> abort -> fallback", async () => {
+  const started = Date.now();
+  const res = await loadProjects({ url: `${BASE}/slow` });
+  const elapsed = Date.now() - started;
+  assert.equal(res.source, "fallback");
+  assert.match(res.error, /timeout after 8000ms/);
+  assert.ok(elapsed >= 7500 && elapsed < 11500, `aborted at ${elapsed}ms, expected ~8000ms`);
+  assert.equal(res.projects, FALLBACK_PROJECTS);
+});
+
+/* ------------------------------------------------------------------ */
+const failed = results.filter((r) => !r.ok);
+process.stdout.write(`\n${results.length - failed.length}/${results.length} passed\n`);
+server.closeAllConnections();
+await new Promise((r) => server.close(r));
+process.exit(failed.length === 0 ? 0 : 1);

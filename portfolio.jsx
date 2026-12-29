@@ -21,6 +21,8 @@ import {
   FileText,
   Terminal,
 } from "lucide-react";
+import useProjects from "./src/useProjects.js";
+import { buildCategoryTabs, effectiveCategory, projectCountLine } from "./src/projects-api.js";
 
 /* ---------------------------------------------------------------------- */
 /*  DATA — pulled from resume + github.com/sathwik2021                    */
@@ -142,83 +144,10 @@ const ENGINEERING_PILLARS = [
 
 const NAV = ["Work", "Systems", "Education", "Contact"];
 
-const PROJECTS = [
-  {
-    id: "nexus",
-    name: "NexusAI",
-    category: "AI & NLP",
-    tagline: "AI chatbot with NLP & multimodal input",
-    years: "2025–2026",
-    featured: true,
-    stages: ["Multimodal Input", "Provider Failover", "NLP Logging"],
-    description:
-      "A full-stack chatbot that pairs Groq and Gemini with automatic provider failover, streams responses over SSE, and accepts voice, image, and file uploads through PyMuPDF.",
-    detail:
-      "Every conversation and its NLP metadata lands in a normalized MySQL schema via SQLAlchemy. The pipeline was stress-tested against adversarial and malformed input on purpose — it needed to stay up when a provider didn't.",
-    stack: ["Python", "Flask", "Groq API", "Gemini API", "MySQL", "SQLAlchemy", "PyMuPDF"],
-    link: null,
-  },
-  {
-    id: "manga",
-    name: "AI Manga Generation Pipeline",
-    category: "AI & NLP",
-    tagline: "Text-to-manga system",
-    years: "2025–2026",
-    featured: true,
-    stages: ["Narrative Beats", "Layout Engine", "LoRA Diffusion"],
-    description:
-      "A 3-stage GPU pipeline: Gemini extracts narrative beats from a story, a 20-rule layout engine composes the page, and a LoRA fine-tuned Stable Diffusion 1.5 model renders each panel.",
-    detail:
-      "The LoRA was trained on Manga109 across 15,500 steps on a Kaggle dual-T4 setup — including tracking down a symlink cache corruption bug that only showed up mid-run.",
-    stack: ["Python", "Flask", "Stable Diffusion 1.5", "LoRA", "Gemini API", "OpenCV", "Pillow", "Hugging Face"],
-    link: null,
-  },
-  {
-    id: "codex",
-    name: "Codex Council",
-    category: "AI & NLP",
-    tagline: "Multi-agent LLM code review pipeline",
-    years: "2026",
-    featured: true,
-    stages: ["Generator", "Critic", "Verifier"],
-    description:
-      "Routes codebase queries to specialist teams — security, architecture, bugs, optimization — through a Generator → Critic → Verifier debate loop, so no single model gets the final word.",
-    detail:
-      "Backed by a 6-provider LLM fallback chain with automatic key rotation. Along the way: a JSON-escaping failure and a provider-naming collision that was silently disabling an entire team without erroring.",
-    stack: ["Python", "Ollama", "Groq", "Gemini", "Mistral", "OpenRouter"],
-    link: null,
-  },
-  {
-    id: "cctv",
-    name: "Smart CCTV Tracker",
-    category: "Computer Vision",
-    tagline: "Multi-video object tracker",
-    years: "2026",
-    featured: false,
-    stages: ["YOLOv8 Detect", "CSRT Track", "Recovery"],
-    description:
-      "A continuous object tracker that follows a target across multiple video files, not just one clip — built for surveillance, wildlife footage, and sports analysis.",
-    detail:
-      "Combines YOLOv8 detection with OpenCV's CSRT/KCF/MOSSE trackers, and falls back to YOLO plus histogram matching when a target is lost. Tracking state is saved and resumed automatically between runs.",
-    stack: ["Python", "OpenCV", "YOLOv8", "Ultralytics", "NumPy"],
-    link: null,
-  },
-  {
-    id: "trtllm-ui",
-    name: "TensorRT-LLM Control Panel",
-    category: "Infra & Tooling",
-    tagline: "Localhost orchestrator for TensorRT-LLM",
-    years: "2026",
-    featured: false,
-    stages: ["Model Discovery", "Docker Deploy", "GPU Monitor"],
-    description:
-      "A FastAPI-based localhost control panel for running TensorRT-LLM: model discovery, command generation, Docker deployment lifecycle, GPU polling, and a basic chat/test UI.",
-    detail:
-      "Deliberately scoped to v1 — no auth, no HF downloads, no engine building or quantization. Docker publishes ports to 127.0.0.1 only while TensorRT-LLM binds 0.0.0.0 inside the container, kept that way on purpose for the container network.",
-    stack: ["Python", "FastAPI", "Docker", "TensorRT-LLM", "Uvicorn"],
-    link: "https://github.com/sathwik2021/trtllm-ui",
-  },
-];
+/* PROJECTS moved to src/projects-api.js as FALLBACK_PROJECTS — same text,
+   converted to the approved contract shape (repoUrl/demoUrl + show flags,
+   no `link`). Loaded through useProjects(): API when configured, this
+   fallback otherwise. */
 
 const SKILL_GROUPS = [
   { label: "Languages", items: ["Python", "Java"] },
@@ -320,10 +249,11 @@ function Reveal({ children, className = "", delay = 0 }) {
 /* ---------------------------------------------------------------------- */
 
 function Pipeline({ stages, size = "md" }) {
+  if (!Array.isArray(stages) || stages.length === 0) return null; /* stages may be null */
   return (
     <div className={`pf-pipeline pf-pipeline-${size}`}>
       {stages.map((stage, i) => (
-        <React.Fragment key={stage}>
+        <React.Fragment key={`${i}-${stage}`}>
           <div className="pf-node" style={{ animationDelay: `${i * 0.5}s` }}>
             <span className="pf-node-dot" style={{ animationDelay: `${i * 0.5}s` }} />
             <span className="pf-node-label">{stage}</span>
@@ -369,9 +299,19 @@ export default function Portfolio() {
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
   };
 
-  const filteredProjects = PROJECTS.filter((p) => {
-    if (activeCategory === "All") return true;
-    return p.category === activeCategory;
+  /* API when configured, fallback otherwise — one source, never mixed.
+     The fallback is what renders while the request is pending. */
+  const { projects, source } = useProjects();
+
+  /* Tabs built from the data: "All", today's order, new categories after. */
+  const categoryTabs = buildCategoryTabs(projects);
+  /* The visitor's selection is kept while the category exists; only if it
+     disappears does the view fall back to "All" (no blank list). */
+  const activeCat = effectiveCategory(activeCategory, categoryTabs);
+
+  const filteredProjects = projects.filter((p) => {
+    if (activeCat === "All") return true;
+    return p.category === activeCat;
   });
 
   const filteredSkillGroups = SKILL_GROUPS.filter((g) => {
@@ -928,6 +868,7 @@ export default function Portfolio() {
           font-size: 13.5px; font-weight: 600; text-decoration: none; font-family: 'Inter', sans-serif;
         }
         .pf-project-link:hover { text-decoration: underline; }
+        .pf-project-links { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; }
 
         /* ---------- skills ---------- */
         .pf-skills-grid {
@@ -1185,16 +1126,16 @@ export default function Portfolio() {
         </Reveal>
         <Reveal>
           <p className="pf-section-sub">
-            Four projects, four execution pipelines. Click filter categories or view the architecture stages for each system.
+            {projectCountLine(projects)} Click filter categories or view the architecture stages for each system.
           </p>
         </Reveal>
 
-        {/* PROJECT FILTER TABS */}
+        {/* PROJECT FILTER TABS — built from the data (today's order first, new categories after) */}
         <div className="pf-filter-tabs">
-          {["All", "AI & NLP", "Computer Vision", "Infra & Tooling"].map((cat) => (
+          {categoryTabs.map((cat) => (
             <button
               key={cat}
-              className={`pf-tab-btn ${activeCategory === cat ? "pf-tab-active" : ""}`}
+              className={`pf-tab-btn ${activeCat === cat ? "pf-tab-active" : ""}`}
               onClick={() => setActiveCategory(cat)}
             >
               {cat}
@@ -1202,33 +1143,44 @@ export default function Portfolio() {
           ))}
         </div>
 
-        <div className="pf-projects">
+        <div className="pf-projects" data-projects-source={source}>
           {filteredProjects.map((p, i) => (
-            <Reveal key={p.name} delay={i * 60}>
+            <Reveal key={p.id} delay={i * 60}>
               <article className="pf-project">
                 <div className="pf-project-top">
                   <h3 className="pf-project-name">
                     {p.name}
                     {p.featured && <span className="pf-featured-badge">FEATURED</span>}
                   </h3>
-                  <span className="pf-project-years pf-mono">{p.years}</span>
+                  {p.years && <span className="pf-project-years pf-mono">{p.years}</span>}
                 </div>
-                <p className="pf-project-tagline">{p.tagline}</p>
-                <Pipeline stages={p.stages} size="sm" />
-                <p className="pf-project-desc">{p.description}</p>
-                <p className="pf-project-detail">{p.detail}</p>
-                <div className="pf-stack">
-                  {p.stack.map((s) => (
-                    <span key={s} className="pf-chip">
-                      {s}
-                    </span>
-                  ))}
-                </div>
-                {p.link && (
-                  <a className="pf-project-link" href={p.link} target="_blank" rel="noreferrer">
-                    View repository <ArrowUpRight size={14} />
-                  </a>
+                {p.tagline && <p className="pf-project-tagline">{p.tagline}</p>}
+                {p.stages && p.stages.length > 0 && <Pipeline stages={p.stages} size="sm" />}
+                {p.description && <p className="pf-project-desc">{p.description}</p>}
+                {p.detail && <p className="pf-project-detail">{p.detail}</p>}
+                {p.stack && p.stack.length > 0 && (
+                  <div className="pf-stack">
+                    {p.stack.map((s) => (
+                      <span key={s} className="pf-chip">
+                        {s}
+                      </span>
+                    ))}
+                  </div>
                 )}
+                {(p.showRepoLink !== false && p.repoUrl) || (p.showDemoLink !== false && p.demoUrl) ? (
+                  <div className="pf-project-links">
+                    {p.showRepoLink !== false && p.repoUrl && (
+                      <a className="pf-project-link" href={p.repoUrl} target="_blank" rel="noreferrer">
+                        View repository <ArrowUpRight size={14} />
+                      </a>
+                    )}
+                    {p.showDemoLink !== false && p.demoUrl && (
+                      <a className="pf-project-link" href={p.demoUrl} target="_blank" rel="noreferrer">
+                        View live demo <ArrowUpRight size={14} />
+                      </a>
+                    )}
+                  </div>
+                ) : null}
               </article>
             </Reveal>
           ))}
