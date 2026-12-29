@@ -62,6 +62,44 @@ await check("no API URL => fallback AND zero network requests (fetch spy never c
   assert.equal(DEFAULT_TIMEOUT_MS, 8000);
 });
 
+await check("CORS: Access-Control-Allow-Origin: * on every mock response, error modes included, no credentials", async () => {
+  const modes = ["/ok", "/extra", "/empty", "/garbage", "/invalid", "/unknowncat", "/nulls", "/fail", "/no-such-mode"];
+  for (const mode of modes) {
+    const r = await fetch(`${BASE}${mode}`);
+    assert.equal(
+      r.headers.get("access-control-allow-origin"),
+      "*",
+      `${mode} is missing Access-Control-Allow-Origin: *`
+    );
+    assert.equal(
+      r.headers.get("access-control-allow-credentials"),
+      null,
+      `${mode} must not allow credentials`
+    );
+    await r.text(); /* drain */
+  }
+  /* /slow is skipped for time: it shares the same setHeader line, executed
+     before routing, so its header is set by construction. */
+});
+
+await check("no preflight: the loader's request is a simple request (GET, Accept only)", async () => {
+  /* The browser preflights unless the method is GET/HEAD/POST and every
+     header is CORS-safelisted. Capture exactly what the loader sends. */
+  let captured = null;
+  const spy = async (url, init) => {
+    captured = init;
+    return { ok: true, status: 200, text: async () => JSON.stringify({ projects: [] }) };
+  };
+  await loadProjects({ url: "http://api.example.test/v1/projects", fetchImpl: spy });
+  assert.ok(captured, "loader must have called fetch");
+  const method = (captured.method || "GET").toUpperCase();
+  assert.equal(method, "GET");
+  const names = Object.keys(captured.headers || {}).map((h) => h.toLowerCase());
+  assert.deepEqual(names, ["accept"], `unexpected request headers: ${names.join(", ")}`);
+  /* => simple request => no OPTIONS preflight => the mock needs no OPTIONS
+     handler (verified by the browser Network tab: no OPTIONS line). */
+});
+
 await check("PENDING: fallback renders immediately; replaced only by a valid API response", async () => {
   /* what the hook renders before anything resolves: */
   const pendingState = initialState();

@@ -27,6 +27,9 @@ const SAMPLE_PATH = fileURLToPath(
 
 const SLOW_MS = 12000; /* longer than the frontend's 8 s timeout */
 
+/* true when run directly (node scripts/mock-server.mjs) — gates request logging */
+const standalone = Boolean(process.argv[1]) && fileURLToPath(import.meta.url) === process.argv[1];
+
 /* A newly pinned repo where every nullable display field is null. */
 export const NULL_PIN = {
   id: "brand-new-pin",
@@ -75,6 +78,16 @@ function sendJson(res, status, body) {
 export function createMockServer() {
   return http.createServer((req, res) => {
     const path = (req.url || "/").split("?")[0];
+
+    /* CORS for every response — error modes included (set before routing, so
+       all paths inherit it). Value is "*", no credentials: matches the rule
+       planned for GET /v1/projects. The frontend loader sends a SIMPLE
+       request (GET + Accept only), so browsers do NOT preflight it and no
+       OPTIONS handler is needed; the method log (standalone mode only) will
+       show it if one ever arrives. */
+    res.setHeader("Access-Control-Allow-Origin", "*");
+
+    if (standalone) process.stdout.write(`${req.method} ${path}\n`);
 
     if (path === "/ok") return sendJson(res, 200, sample());
 
@@ -138,10 +151,10 @@ export function createMockServer() {
 }
 
 /* Standalone: node scripts/mock-server.mjs */
-const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
-if (isMain) {
+if (standalone) {
   const PORT = 8099;
   createMockServer().listen(PORT, "127.0.0.1", () => {
     process.stdout.write(`mock projects API on http://127.0.0.1:${PORT}/ok  (modes: /ok /extra /empty /slow /garbage /invalid /unknowncat /nulls /fail)\n`);
+    process.stdout.write(`every response carries Access-Control-Allow-Origin: *; each request is logged as "METHOD /path" below\n`);
   });
 }
