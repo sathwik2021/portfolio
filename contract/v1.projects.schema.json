@@ -38,7 +38,7 @@
           "type": "string",
           "minLength": 1,
           "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
-          "description": "Stable slug, never null: curated slug (former PROJECTS id, e.g. \"nexus\") else slugified GitHub repo name (e.g. \"Deep_Research\" -> \"deep-research\")."
+          "description": "Stable slug, never null: curated slug (former PROJECTS id, e.g. \"nexus\") else slugified GitHub repo name (e.g. \"nlp_chatbot_enhanced\" -> \"nlp-chatbot-enhanced\")."
         },
         "name": {
           "type": "string",

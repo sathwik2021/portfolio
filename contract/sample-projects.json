@@ -81,17 +81,17 @@
       "showDemoLink": false
     },
     {
-      "id": "deep-research",
-      "name": "Deep_Research",
+      "id": "example-data-pipeline",
+      "name": "example-data-pipeline",
       "category": "Other",
       "tagline": null,
       "years": "2026",
       "featured": false,
       "stages": null,
-      "description": null,
+      "description": "Fictional example repository used only to demonstrate a newly pinned project with no curation.",
       "detail": null,
       "stack": [],
-      "repoUrl": "https://github.com/sathwik2021/Deep_Research",
+      "repoUrl": "https://github.com/sathwik2021/example-data-pipeline",
       "demoUrl": null,
       "showRepoLink": true,
       "showDemoLink": false

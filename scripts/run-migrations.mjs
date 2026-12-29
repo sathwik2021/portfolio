@@ -72,51 +72,139 @@ console.log('row counts after migrations:');
 for (const r of counts.rows) console.log(`  ${r.t.padEnd(20)} ${r.n}`);
 
 // ---------------------------------------------------------------------------
-// Local RLS probe (approximation only — NOT a Supabase verification).
-// 1. unpublish one project as owner
-// 2. switch to anon, count rows (published-only filter should apply)
-// 3. switch back, restore the row, confirm we are back to 5
+// Local access-control probe (approximation only — NOT a Supabase verification).
+// Proves, as the anon and authenticated roles:
+//   * zero RLS policies exist on schema public
+//   * RLS is ENABLED on every engine table (second layer, default-deny)
+//   * no SELECT on ANY public table
+//   * no read on ANY public sequence or view
+//   * no EXECUTE on ANY public function
+// and that service_role — the only engine role — can read every table.
 // ---------------------------------------------------------------------------
 const sessionUser = (await db.query('SELECT session_user AS u')).rows[0].u;
-let probeOk = false;
-let probeNote = '';
-try {
-  await db.query(
-    `UPDATE projects SET publish_state='unpublished', unpublish_reason='private', unpublished_at=now()
-     WHERE repo_id = 1330410351`); // trtllm-ui -> unpublished
-  await db.query(`SET ROLE anon`);
-  const projAsAnon = (await db.query('SELECT count(*)::int AS n FROM projects')).rows[0].n;
-  const curAsAnon = (await db.query('SELECT count(*)::int AS n FROM curation')).rows[0].n;
-  let settingsDenied = false;
-  let settingsErr = '';
+const PUBLIC_TABLES = [
+  'projects', 'curation', 'facts', 'fact_evidence', 'jobs',
+  'leases', 'sync_runs', 'settings', 'model_daily_usage', 'schema_migrations',
+];
+const passed = [];
+const failed = [];
+const check = (ok, label) => (ok ? passed : failed).push(label);
+
+// run one statement as `role`, always restore the session role
+async function asRole(role, sql) {
+  await db.query(`SET ROLE ${role}`);
   try {
-    await db.query('SELECT count(*)::int AS n FROM settings');
+    const r = await db.query(sql);
+    await db.query(`SET ROLE ${sessionUser}`);
+    return { ok: true, rows: r.rows, err: '' };
   } catch (err) {
-    settingsDenied = true;
-    settingsErr = String(err.message || err);
+    await db.query(`SET ROLE ${sessionUser}`);
+    return { ok: false, rows: [], err: String(err.message || err) };
   }
-  await db.query(`SET ROLE ${sessionUser}`);
-  await db.query(
-    `UPDATE projects SET publish_state='published', unpublish_reason=NULL, unpublished_at=NULL
-     WHERE repo_id = 1330410351`);
-  const after = (await db.query(
-    `SELECT count(*)::int AS n FROM projects WHERE publish_state='published'`)).rows[0].n;
-  probeOk = projAsAnon === 4 && curAsAnon === 4 && settingsDenied && after === 5;
-  probeNote =
-    `anon projects=${projAsAnon} (expect 4), anon curation=${curAsAnon} (expect 4), ` +
-    `settings as anon denied=${settingsDenied}${settingsDenied ? ` (${settingsErr})` : ' (NO — leaked!)'}, ` +
-    `restored published=${after} (expect 5)`;
-} catch (err) {
-  // e.g. PGlite refusing SET ROLE — then RLS behaviour simply stays untested
-  probeNote = `PROBE FAILED/UNSUPPORTED locally: ${String(err.message || err)} — RLS behaviour UNTESTED`;
-  try { await db.query(`SET ROLE ${sessionUser}`); } catch { /* ignore */ }
-  try {
-    await db.query(
-      `UPDATE projects SET publish_state='published', unpublish_reason=NULL, unpublished_at=NULL
-       WHERE repo_id = 1330410351`);
-  } catch { /* ignore */ }
 }
-console.log(`RLS local probe: ${probeOk ? 'PASS' : 'NOTE'} — ${probeNote}`);
+
+try {
+  // 1. zero policies anywhere in public
+  const policies = (await db.query(
+    `SELECT count(*)::int AS n FROM pg_policies WHERE schemaname = 'public'`)).rows[0].n;
+  check(policies === 0, `zero RLS policies on public (found ${policies})`);
+
+  // 2. RLS enabled on every engine table
+  const notEnabled = (await db.query(`
+    SELECT c.relname FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relrowsecurity = false
+    ORDER BY 1`)).rows.map((r) => r.relname);
+  check(notEnabled.length === 0,
+    `RLS enabled on all ${PUBLIC_TABLES.length} tables (missing: ${notEnabled.join(', ') || 'none'})`);
+
+  // 3. anon + authenticated: denied on every table
+  for (const role of ['anon', 'authenticated']) {
+    const leaks = [];
+    let firstErr = '';
+    for (const t of PUBLIC_TABLES) {
+      const r = await asRole(role, `SELECT count(*)::int AS n FROM ${t}`);
+      if (r.ok) leaks.push(t);
+      else if (!firstErr) firstErr = `${t}: ${r.err}`;
+    }
+    check(leaks.length === 0,
+      `${role} denied on every table (${PUBLIC_TABLES.length - leaks.length}/${PUBLIC_TABLES.length} denied)` +
+      (leaks.length ? ` — LEAKED: ${leaks.join(', ')}` : ` — e.g. "${firstErr}"`));
+  }
+
+  // 4. anon: denied on every sequence and every view in public
+  const seqs = (await db.query(`
+    SELECT c.relname FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind = 'S' ORDER BY 1`)).rows.map((r) => r.relname);
+  const seqLeaks = [];
+  for (const s of seqs) {
+    const r = await asRole('anon', `SELECT last_value FROM ${s}`);
+    if (r.ok) seqLeaks.push(s);
+  }
+  check(seqLeaks.length === 0,
+    seqs.length === 0
+      ? 'anon denied on sequences — no public sequences exist'
+      : `anon denied on every sequence (${seqs.length - seqLeaks.length}/${seqs.length} denied)`);
+
+  const views = (await db.query(`
+    SELECT c.relname FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind = 'v' ORDER BY 1`)).rows.map((r) => r.relname);
+  const viewLeaks = [];
+  for (const v of views) {
+    const r = await asRole('anon', `SELECT count(*)::int FROM ${v}`);
+    if (r.ok) viewLeaks.push(v);
+  }
+  check(viewLeaks.length === 0,
+    views.length === 0
+      ? 'anon denied on views — no public views exist'
+      : `anon denied on every view (${views.length - viewLeaks.length}/${views.length} denied)`);
+
+  // 5. anon: denied on every function defined in public
+  const fns = (await db.query(`
+    SELECT p.oid, p.proname FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public' ORDER BY 1`)).rows;
+  const fnLeaks = [];
+  let firstFnErr = '';
+  for (const f of fns) {
+    const r = await asRole('anon',
+      `SELECT has_function_privilege('anon', ${f.oid}, 'EXECUTE') AS p`);
+    if (r.ok && r.rows[0].p === true) fnLeaks.push(f.proname);
+    else if (!r.ok && !firstFnErr) firstFnErr = r.err;
+  }
+  check(fnLeaks.length === 0,
+    fns.length === 0
+      ? 'anon denied on functions — no public functions exist'
+      : `anon denied on every function (${fns.length - fnLeaks.length}/${fns.length} denied)` +
+        (fnLeaks.length ? ` — LEAKED: ${fnLeaks.join(', ')}` : ''));
+
+  // 6. service_role (the engine role) reads every table
+  const svcOk = [];
+  for (const t of PUBLIC_TABLES) {
+    const r = await asRole('service_role', `SELECT count(*)::int AS n FROM ${t}`);
+    if (r.ok) svcOk.push(t);
+  }
+  check(svcOk.length === PUBLIC_TABLES.length,
+    `service_role reads every table (${svcOk.length}/${PUBLIC_TABLES.length})` +
+    (svcOk.length === PUBLIC_TABLES.length ? '' : ` — missing: ${PUBLIC_TABLES.filter((t) => !svcOk.includes(t)).join(', ')}`));
+
+  // 7. owner still sees the seeded 5
+  const ownerCount = (await db.query(
+    `SELECT count(*)::int AS n FROM projects WHERE publish_state = 'published'`)).rows[0].n;
+  check(ownerCount === 5, `owner sees 5 published projects (saw ${ownerCount})`);
+} catch (err) {
+  failed.push(`probe crashed: ${String(err.message || err)}`);
+  try { await db.query(`SET ROLE ${sessionUser}`); } catch { /* ignore */ }
+}
+
+console.log(`access-control local probe (${passed.length + failed.length} checks):`);
+for (const p of passed) console.log(`  PASS  ${p}`);
+for (const f of failed) console.log(`  FAIL  ${f}`);
+console.log(failed.length === 0
+  ? 'RLS local probe: PASS — anon/authenticated hold nothing; service_role is the only reader/writer'
+  : 'RLS local probe: FAIL');
 console.log('Reminder: this probe is local PGlite only; Supabase roles/RLS remain UNVERIFIED until step 6a.');
 
 await db.close();

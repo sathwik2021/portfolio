@@ -26,7 +26,7 @@ if (!sampleOk) {
   failed = true;
   for (const e of validate.errors) console.log(`    ${e.instancePath} ${e.message}`);
 }
-console.log(`    sample contains ${sample.projects.length} projects (5 current + 1 newly pinned with no curation)`);
+console.log(`    sample contains ${sample.projects.length} projects (5 current + 1 FICTIONAL example newly pinned with no curation)`);
 
 // --- 2. internal fields must be rejected ----------------------------------
 const dirty = JSON.parse(JSON.stringify(sample));
