@@ -15,6 +15,10 @@
 // repos as 404), so 404 is recorded as reason 'deleted' even when the real
 // cause may be privacy — the project is unpublished either way.
 
+// Schema verified against the REAL GitHub API on 2026-12-30 (step 6a-2):
+// Repository.homepage and Ref.oid no longer exist, and repositoryTopics is a
+// connection that requires pagination args. The mock must mirror a captured
+// real response (scripts/fixtures/pinned-real.json) so this cannot drift.
 export const PIN_QUERY = `query($login: String!) {
   user(login: $login) {
     pinnedItems(first: 100, types: [REPOSITORY]) {
@@ -24,12 +28,12 @@ export const PIN_QUERY = `query($login: String!) {
           nameWithOwner
           name
           url
-          homepage
+          homepageUrl
           description
-          defaultBranchRef { name oid }
+          defaultBranchRef { name target { oid } }
           createdAt
           pushedAt
-          repositoryTopics { nodes { topic { name } } }
+          repositoryTopics(first: 20) { nodes { topic { name } } }
         }
       }
       pageInfo { hasNextPage }
@@ -86,10 +90,10 @@ export function createGitHub({
         nameWithOwner: n.nameWithOwner,
         name: n.name,
         url: n.url,
-        homepage: n.homepage ?? null,
+        homepage: n.homepageUrl ?? null,
         description: n.description ?? null,
         defaultBranch: n.defaultBranchRef?.name ?? null,
-        headSha: n.defaultBranchRef?.oid ?? null,
+        headSha: n.defaultBranchRef?.target?.oid ?? null,
         createdAt: n.createdAt ?? null,
         pushedAt: n.pushedAt ?? null,
         topics: (n.repositoryTopics?.nodes ?? []).map((t) => t?.topic?.name).filter(Boolean),

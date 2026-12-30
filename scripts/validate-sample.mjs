@@ -78,7 +78,8 @@ const rows = (await db.query(`
   LEFT JOIN curation c ON c.repo_id = p.repo_id
   WHERE p.publish_state = 'published'
     AND (c.hidden IS NULL OR c.hidden = false)
-  ORDER BY COALESCE(c.sort_order, p.pinned_order, 999999), p.repo_id`)).rows;
+  ORDER BY (c.sort_order IS NULL)::int,
+           COALESCE(c.sort_order, p.pinned_order, 999999), p.repo_id`)).rows;
 
 // evidenced-fact stacks (empty at seed time, but the fallback is exercised)
 const factRows = (await db.query(`

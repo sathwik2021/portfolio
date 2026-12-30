@@ -33,14 +33,21 @@ export async function openTestDb() {
 // already uses against PGlite. Used by runSync so the lease guard, the
 // reconcile writes and the publish writes are one atomic unit: if the guard
 // fails, EVERYTHING in the run rolls back (a stale worker writes nothing).
+//
+// Driver note (found 2026-12-30 against the REAL Supabase): PGlite exposes
+// exec(sql) but node-postgres exposes only query(sql) — the first real sync
+// failed with "db.exec is not a function". BEGIN/COMMIT/ROLLBACK are plain
+// statements both drivers accept, so feature-detect instead of assuming.
+const execStmt = (db, sql) => (typeof db.exec === 'function' ? db.exec(sql) : db.query(sql));
+
 export async function withTransaction(db, fn) {
-  await db.exec('BEGIN');
+  await execStmt(db, 'BEGIN');
   try {
     const result = await fn();
-    await db.exec('COMMIT');
+    await execStmt(db, 'COMMIT');
     return result;
   } catch (err) {
-    try { await db.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    try { await execStmt(db, 'ROLLBACK'); } catch { /* already rolled back */ }
     throw err;
   }
 }

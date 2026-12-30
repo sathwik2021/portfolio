@@ -45,19 +45,37 @@ export function createMockGitHub(spec = {}) {
 
 // ---- builders -------------------------------------------------------------
 
-export const pinNode = (databaseId, name, extra = {}) => ({
-  databaseId,
-  nameWithOwner: `sathwik2021/${name}`,
-  name,
-  url: `https://github.com/sathwik2021/${name}`,
-  homepage: null,
-  description: null,
-  defaultBranchRef: { name: 'main', oid: `sha-${databaseId}-head` },
-  createdAt: '2025-01-01T00:00:00Z',
-  pushedAt: '2026-01-01T00:00:00Z',
-  repositoryTopics: { nodes: [] },
-  ...extra,
-});
+// Shape source: a REAL GitHub GraphQL response captured on 2026-12-30
+// (scripts/fixtures/pinned-real.json, public fields only). pinNode starts
+// from the real node so the mock cannot invent or omit a field GitHub sends
+// (the 6a-1 mock drifted: it used `homepage` and `Ref.oid`, which real
+// GitHub rejected — caught in 6a-2 by scripts/diag-pin.mjs).
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const fixtureDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
+export const REAL_PIN_SHAPE = JSON.parse(
+  readFileSync(path.join(fixtureDir, 'pinned-real.json'), 'utf8'));
+const realNode = REAL_PIN_SHAPE.data.user.pinnedItems.nodes[0];
+
+export const pinNode = (databaseId, name, extra = {}) => {
+  const n = structuredClone(realNode); // every field GitHub really sends
+  n.databaseId = databaseId;
+  n.nameWithOwner = `sathwik2021/${name}`;
+  n.name = name;
+  n.url = `https://github.com/sathwik2021/${name}`;
+  n.homepageUrl = null;
+  n.description = null;
+  n.defaultBranchRef = {
+    name: 'main',
+    target: { ...n.defaultBranchRef.target, oid: `sha-${databaseId}-head` },
+  };
+  n.createdAt = '2025-01-01T00:00:00Z';
+  n.pushedAt = '2026-01-01T00:00:00Z';
+  n.repositoryTopics = { nodes: [] };
+  return { ...n, ...extra };
+};
 
 export const pinOk = (nodes, hasNextPage = false) => ({
   status: 200,

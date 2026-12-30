@@ -20,18 +20,23 @@
 //               API error, two concurrent runs, expired lease, stale worker;
 //   per-project validation, /health shape, entry points.
 import assert from 'node:assert/strict';
+import pg from 'pg';
+import '../src/pg.js'; // installs the ONE int8 conversion point (production driver)
 import { openTestDb } from '../src/db.js';
 import {
   LEASE_SQL, RUN_LEASE, acquireLease, releaseLease, guardLeaseForPublish,
 } from '../src/lease.js';
 import { publishProjectPayloads } from '../src/publish.js';
 import { runSync } from '../src/sync-run.js';
-import { validatePayload } from '../src/payload.js';
+import { applyRunChanges } from '../src/reconcile.js';
+import { validatePayload, fetchAssemblyRows } from '../src/payload.js';
+import { PIN_QUERY } from '../src/github.js';
 import { projectsHandler } from '../src/api/projects.js';
 import { healthHandler } from '../src/api/health.js';
 import { manualEntryHandler, scheduledEntry } from '../src/entry.js';
 import {
   createMockGitHub, pinNode, pinOk, pinGraphqlErrors, repoOk, httpError,
+  REAL_PIN_SHAPE,
 } from './mock-github.mjs';
 
 let passed = 0;
@@ -839,6 +844,196 @@ await check('STALE WORKER: lease expires mid-run => publish guard fails, ALL of 
   assert.ok(lease.released_at, 'failure path still releases');
   assert.ok(lease.cooldown_until, 'failure path sets the cooldown');
   console.log(`      guard=${JSON.stringify({ reason: 'expired' })} -> rollback; error="${run.error}"; failure release with cooldown`);
+}));
+
+// ===========================================================================
+// 6a-2 additions (user, 2026-12-30): GitHub schema drift + ordering rule.
+
+await check('GITHUB SCHEMA: PIN_QUERY uses today\'s real field names (the OLD names fail here)', () => {
+  // Real GitHub rejected these on 2026-12-30 (scripts/diag-pin.mjs):
+  //   Field 'homepage' doesn't exist on type 'Repository'
+  //   Field 'oid' doesn't exist on type 'Ref'
+  //   repositoryTopics requires first/last pagination args
+  assert.ok(!/(?<![\w])homepage(?![\w])/.test(PIN_QUERY),
+    'bare `homepage` selection must not appear (real GitHub: homepageUrl)');
+  assert.ok(!/\bname\s+oid\b/.test(PIN_QUERY),
+    'bare `oid` on defaultBranchRef must not appear (real GitHub: target { oid })');
+  assert.ok(/homepageUrl/.test(PIN_QUERY), 'homepageUrl must be selected');
+  assert.ok(/defaultBranchRef\s*\{\s*name\s+target\s*\{\s*oid\s*\}/.test(PIN_QUERY),
+    'defaultBranchRef must select name + target { oid }');
+  assert.ok(/repositoryTopics\s*\(\s*first\s*:/.test(PIN_QUERY),
+    'repositoryTopics must pass pagination args (first:)');
+  console.log('      rejects homepage / name oid / unpaginated repositoryTopics; requires homepageUrl / target { oid } / first:');
+});
+
+await check('GITHUB SCHEMA: the REAL captured response parses (headSha from target.oid, homepage from homepageUrl)', async () => {
+  const mock = createMockGitHub({ graphql: { status: 200, body: REAL_PIN_SHAPE } });
+  const res = await mock.github.pinnedList();
+  assert.ok(res.ok,
+    `pinnedList must accept the real response: ${res.reason} ${JSON.stringify(res.messages ?? [])}`);
+  const real = REAL_PIN_SHAPE.data.user.pinnedItems.nodes[0];
+  assert.equal(res.items.length, 5, 'five real pins captured');
+  assert.equal(res.items[0].headSha, real.defaultBranchRef.target.oid,
+    'headSha must come from target.oid (the old parser yields undefined here)');
+  assert.equal(res.items[0].homepage, real.homepageUrl,
+    'homepage must come from homepageUrl (the old parser yields undefined here)');
+  assert.equal(res.items[0].defaultBranch, real.defaultBranchRef.name);
+  assert.ok(Array.isArray(res.items[0].topics), 'topics parsed from repositoryTopics');
+  assert.equal(res.hasNextPage, false, 'complete list');
+  console.log(`      parsed ${res.items.length} real pins; headSha=${res.items[0].headSha.slice(0, 12)}… from target.oid`);
+});
+
+await check('MOCK: pinNode mirrors the REAL GitHub node shape (the mock cannot drift again)', () => {
+  const real = REAL_PIN_SHAPE.data.user.pinnedItems.nodes[0];
+  const n = pinNode(1, 'x');
+  assert.deepEqual(Object.keys(n).sort(), Object.keys(real).sort(), 'node field set');
+  assert.deepEqual(Object.keys(n.defaultBranchRef).sort(), Object.keys(real.defaultBranchRef).sort(),
+    'defaultBranchRef field set');
+  assert.deepEqual(Object.keys(n.repositoryTopics).sort(), Object.keys(real.repositoryTopics).sort(),
+    'repositoryTopics field set');
+  assert.equal(typeof n.databaseId, 'number');
+  assert.equal(n.defaultBranchRef.target.oid, 'sha-1-head');
+  console.log(`      field set: ${Object.keys(n).join(', ')}`);
+});
+
+await check('ORDER: curated first by sort_order, uncurated follow in pin order (NEW PIN IN SLOT 2)', () => withDb(async (db) => {
+  // withDb unpublished the five seeded projects — republish them (they carry
+  // the seed curation: sort_order 1..5).
+  await db.query(
+    `UPDATE projects SET publish_state = 'published', unpublish_reason = NULL, unpublished_at = NULL`);
+  const seeded = (await db.query(
+    `SELECT c.slug, c.sort_order FROM curation c ORDER BY c.sort_order`)).rows;
+  assert.deepEqual(seeded.map((r) => r.slug), ['nexus', 'manga', 'codex', 'cctv', 'trtllm-ui'],
+    'seed sort_order assumption');
+
+  // two UNCURATED projects (no curation row at all)
+  await seedRepo(db, { id: 9001, name: 'new-pin-slot2', order: 9, description: 'uncurated slot2' });
+  await seedRepo(db, { id: 9002, name: 'second-uncurated', order: 10, description: 'uncurated last' });
+
+  // GitHub's real pin list with the NEW repo in slot 2
+  const ids = [1201136119, 9001, 1221532936, 1312728617, 1144869684, 1330410351, 9002];
+  const mock = createMockGitHub({
+    graphql: pinOk([
+      pinNode(1201136119, 'mangamaker'),       // pin 1
+      pinNode(9001, 'new-pin-slot2'),          // pin 2 <- the NEW pin
+      pinNode(1221532936, 'nlp_chatbot_enhanced'),
+      pinNode(1312728617, 'codex-council'),
+      pinNode(1144869684, 'smart-cctv-tracker'),
+      pinNode(1330410351, 'trtllm-ui'),
+      pinNode(9002, 'second-uncurated'),
+    ]),
+    repos: Object.fromEntries(ids.map((id) => [id, repoOk(id)])),
+  });
+  const res = await runSync({ db, github: mock.github });
+  assert.equal(res.ok, true, `sync failed: ${res.error ?? res.reason ?? ''}`);
+
+  // pinned_order is rewritten from the pin list (positions shift by the new pin)
+  const orders = Object.fromEntries(
+    (await db.query(`SELECT repo_id, pinned_order FROM projects`)).rows
+      .map((r) => [r.repo_id, r.pinned_order]));
+  assert.equal(orders[9001], 2, 'the new pin takes slot 2');
+  assert.equal(orders[1201136119], 1, 'mangamaker shifts to slot 1');
+  assert.equal(orders[1221532936], 3, 'nlp shifts to slot 3');
+  assert.equal(orders[1312728617], 4, 'codex shifts to slot 4');
+  assert.equal(orders[1144869684], 5, 'cctv shifts to slot 5');
+  assert.equal(orders[1330410351], 6, 'trtllm shifts to slot 6');
+  assert.equal(orders[9002], 7, 'second uncurated takes slot 7');
+
+  // served order: the curated five FIRST in sort_order, then uncurated in pin order.
+  // (The old single-COALESCE rule interleaved them: uncurated pin 2 would sort
+  // before curated sort_order 3/4/5 — this assertion fails on that rule.)
+  const rows = await fetchAssemblyRows(db);
+  assert.deepEqual(rows.map((r) => r.repo_id),
+    [1221532936, 1201136119, 1312728617, 1144869684, 1330410351, 9001, 9002],
+    'curated (sort_order 1..5) first, then uncurated by pin position (slot 2, slot 7)');
+
+  const unpublished = (await db.query(
+    `SELECT count(*)::int AS n FROM projects WHERE publish_state = 'unpublished'`)).rows[0].n;
+  assert.equal(unpublished, 0, 'nothing unpublished in this scenario');
+  console.log('      new pin in slot 2: positions shifted 1..7, display order = curated five, then uncurated (slot2, slot7), 0 unpublished');
+}));
+
+// ===========================================================================
+// 6a-2 fix #1 + #4 (user, 2026-12-30): ONE database-type conversion point and
+// an honest /health.
+//
+// The bug the first real sync exposed: node-postgres hands the engine a STRING
+// for bigint while GitHub returns ids as JSON numbers, so `repoById` recorded
+// id_mismatch for all 5 repos — and the pin/unpin Maps were keyed by two
+// different types at once (the two halves masked each other, which is why
+// nothing was unpublished). Every id below is taken from the DRIVER
+// (pg.types.getTypeParser), never hand-written, so these checks fail on the
+// old code and keep guarding driver/local parity after the fix.
+
+// Exactly what src/pg.js hands the engine for a bigint column.
+const driverInt8 = (v) => pg.types.getTypeParser(20)(String(v));
+
+await check('TYPES: int8 (repo_id) reaches the engine as a Number in BOTH drivers — the single conversion point', () => withDb(async (db) => {
+  const fromPg = driverInt8('1144869684');
+  const fromLite = (await db.query(`SELECT 1144869684::bigint AS v`)).rows[0].v;
+  assert.equal(typeof fromPg, 'number',
+    `node-postgres must hand the engine a number for bigint, got ${typeof fromPg} `
+    + '(a string makes repoById record id_mismatch for every repo)');
+  assert.equal(typeof fromLite, 'number', 'local test DB (PGlite) must agree with the real driver');
+  assert.equal(fromPg, fromLite, 'both drivers must produce the identical value');
+
+  // the other types the engine reads must not drift between drivers either
+  const lite = (await db.query(`SELECT '{"a":1}'::jsonb AS j, true AS b, 12.34 AS n`)).rows[0];
+  assert.deepEqual(pg.types.getTypeParser(3802)('{"a":1}'), lite.j, 'jsonb parses to an object in both');
+  assert.equal(pg.types.getTypeParser(16)('t'), lite.b, 'bool is a boolean in both');
+  assert.equal(pg.types.getTypeParser(1700)('12.34'), lite.n, 'numeric stays an exact string in both');
+  console.log(`      int8: driver=${typeof fromPg}, local=${typeof fromLite} (both number); jsonb/bool/numeric agree`);
+}));
+
+await check('TYPES: repoById accepts the id shape the driver produces (round-trip, no id_mismatch)', async () => {
+  const shaped = driverInt8('1144869684'); // the id the engine will pass it
+  const mock = createMockGitHub({ repos: { 1144869684: repoOk(1144869684) } });
+  const res = await mock.github.repoById(shaped);
+  assert.equal(res.kind, 'ok',
+    `a driver-shaped id must round-trip, got ${res.kind} `
+    + `(returnedId=${res.returnedId ?? 'n/a'}, typeof ${typeof shaped}) — number !== string is the 6a-2 bug`);
+  assert.equal(res.repo.id, 1144869684);
+  console.log(`      repoById(${JSON.stringify(shaped)}) -> ok (typeof ${typeof shaped})`);
+});
+
+await check('TYPES: healthy sync with driver-shaped ids — refresh all, block none, unpin none (BOTH bug halves)', () => withDb(async (db) => {
+  await seedRepo(db, { id: 111, slug: 'alpha' });
+  const mock = createMockGitHub({
+    graphql: pinOk([pinNode(111, 'alpha')]),
+    repos: { 111: repoOk(111) },
+  });
+  const pin = await mock.github.pinnedList();
+  const repoId = driverInt8(111); // as the driver hands it to the engine
+  const result = await mock.github.repoById(repoId);
+  const notes = await applyRunChanges({ db, pin, checks: [{ repoId, result }] });
+
+  assert.equal(notes.privacy.id_mismatch.length, 0,
+    `a matching id must not be recorded as a mismatch, got ${JSON.stringify(notes.privacy.id_mismatch)}`);
+  assert.equal(notes.pin_state.blocked.length, 0,
+    `a healthy repo must refresh, got blocked=${JSON.stringify(notes.pin_state.blocked)}`);
+  assert.equal(notes.pin_state.unpinned.length, 0,
+    'MASK HALF: a repo present in the pin list must never be treated as missing (mass-unpublish guard)');
+  assert.deepEqual(notes.pin_state.refreshed, [111]);
+  assert.equal(notes.pin_state.created.length, 0);
+  console.log(`      id_mismatch=0 blocked=0 unpinned=0 refreshed=[111] (driver id typeof ${typeof repoId})`);
+}));
+
+await check('HEALTH: a run that recorded id_mismatch is NOT counted as a successful sync (not a quiet success)', () => withDb(async (db) => {
+  await db.query(`
+    INSERT INTO sync_runs (trigger, status, started_at, finished_at, notes)
+    VALUES ('manual', 'ok',     '2026-01-01T00:00:00Z', '2026-01-01T00:00:05Z', '{}'::jsonb),
+           ('manual', 'ok',     '2026-01-02T00:00:00Z', '2026-01-02T00:00:05Z',
+            '{"privacy":{"id_mismatch":[{"repo_id":111,"returned_id":999999}]}}'::jsonb),
+           ('manual', 'failed', '2026-01-03T00:00:00Z', '2026-01-03T00:00:05Z', '{}'::jsonb)`);
+  const h = await get(healthHandler, { db }, '/health');
+  assert.equal(h.status, 200);
+  assert.deepEqual(Object.keys(h.json).sort(), ['lastSuccess', 'status'],
+    'shape unchanged (MASTER_PROMPT §5: status + last successful sync time ONLY)');
+  assert.equal(h.json.status, 'ok');
+  assert.equal(Date.parse(h.json.lastSuccess), Date.parse('2026-01-01T00:00:05.000Z'),
+    `lastSuccess must be the CLEAN run — a later id_mismatch run must not be a quiet success `
+    + `(got ${h.json.lastSuccess})`);
+  console.log(`      lastSuccess=${h.json.lastSuccess} = the clean run; the later id_mismatch run excluded`);
 }));
 
 // ===========================================================================
