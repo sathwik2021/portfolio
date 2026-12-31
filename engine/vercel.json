@@ -1,0 +1,19 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": null,
+  "installCommand": "npm ci",
+  "outputDirectory": ".",
+  "regions": ["iad1"],
+  "functions": {
+    "api/handler.js": {
+      "includeFiles": "{contract/v1.projects.schema.json,supabase/supabase-root.crt}"
+    }
+  },
+  "rewrites": [
+    { "source": "/v1/projects", "destination": "/api/handler" },
+    { "source": "/health", "destination": "/api/handler" },
+    { "source": "/v1/sync", "destination": "/api/handler" },
+    { "source": "/diag", "destination": "/api/handler" }
+  ]
+}

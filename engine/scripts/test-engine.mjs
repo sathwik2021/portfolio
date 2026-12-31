@@ -33,7 +33,8 @@ import { validatePayload, fetchAssemblyRows } from '../src/payload.js';
 import { PIN_QUERY } from '../src/github.js';
 import { projectsHandler } from '../src/api/projects.js';
 import { healthHandler } from '../src/api/health.js';
-import { manualEntryHandler, scheduledEntry } from '../src/entry.js';
+import { manualEntryHandler, scheduledEntry, secretMatches, MANUAL_COOLDOWN_MS } from '../src/entry.js';
+import { createRouter } from '../api/handler.js';
 import {
   createMockGitHub, pinNode, pinOk, pinGraphqlErrors, repoOk, httpError,
   REAL_PIN_SHAPE,
@@ -795,6 +796,105 @@ await check('MANUAL ENTRY: wrong/missing secret => 403; correct => run created, 
     assert.equal(runs.length, 1, 'only the authorised call ran a sync');
     assert.equal(runs[0].trigger, 'manual');
     console.log('      403/403/200; one manual run; secret absent from the response');
+  } finally {
+    if (prev === undefined) delete process.env.ENGINE_MANUAL_SECRET;
+    else process.env.ENGINE_MANUAL_SECRET = prev;
+  }
+}));
+
+await check('MANUAL ENTRY HARDENING: GET=>405; cooldown 429 + Retry-After; ageing reopens', () => withDb(async (db) => {
+  const prev = process.env.ENGINE_MANUAL_SECRET;
+  process.env.ENGINE_MANUAL_SECRET = 'unit-test-secret-not-real';
+  try {
+    const mock = createMockGitHub({ graphql: pinOk([]), repos: {} });
+    const ctx = { db, github: mock.github };
+    const H = { 'x-engine-secret': 'unit-test-secret-not-real' };
+
+    const getRes = await call(manualEntryHandler, { method: 'GET', url: '/v1/sync', headers: H }, ctx);
+    assert.equal(getRes.status, 405, 'GET must be refused');
+
+    const first = await call(manualEntryHandler, { method: 'POST', url: '/v1/sync', headers: H }, ctx);
+    assert.equal(first.status, 200);
+    assert.ok(!first.raw.includes('unit-test-secret'), 'secret never echoed');
+
+    const second = await call(manualEntryHandler, { method: 'POST', url: '/v1/sync', headers: H }, ctx);
+    assert.equal(second.status, 429, 'a second run inside the cooldown must be refused');
+    assert.equal(second.headers['retry-after'], String(Math.ceil(MANUAL_COOLDOWN_MS / 1000)),
+      `Retry-After must be ${Math.ceil(MANUAL_COOLDOWN_MS / 1000)} s, got ${second.headers['retry-after']}`);
+    const during = (await db.query(
+      `SELECT count(*)::int AS n FROM sync_runs WHERE trigger = 'manual'`)).rows[0].n;
+    assert.equal(during, 1, 'the refused call must NOT create a run');
+
+    await db.query(
+      `UPDATE sync_runs SET started_at = now() - interval '11 minutes' WHERE trigger = 'manual'`);
+    const third = await call(manualEntryHandler, { method: 'POST', url: '/v1/sync', headers: H }, ctx);
+    assert.equal(third.status, 200, 'past the cooldown a new run must be allowed');
+    const after = (await db.query(
+      `SELECT count(*)::int AS n FROM sync_runs WHERE trigger = 'manual'`)).rows[0].n;
+    assert.equal(after, 2, 'two manual runs in total');
+    console.log('      405 (GET); 200 -> 429 + Retry-After (1 run) -> 200 after ageing 11 min');
+  } finally {
+    if (prev === undefined) delete process.env.ENGINE_MANUAL_SECRET;
+    else process.env.ENGINE_MANUAL_SECRET = prev;
+  }
+}));
+
+await check('MANUAL ENTRY SECRET: SHA-256 + timingSafeEqual — right/wrong/length/absent', () => {
+  assert.equal(secretMatches('unit-test-secret-not-real', 'unit-test-secret-not-real'), true);
+  assert.equal(secretMatches('short', 'much-longer-secret'), false); // length mismatch: no throw
+  assert.equal(secretMatches('much-longer-secret', 'short'), false);
+  assert.equal(secretMatches(undefined, 'secret'), false);
+  assert.equal(secretMatches('secret', undefined), false);   // absent expected secret never matches
+  assert.equal(secretMatches('', 'secret'), false);
+  console.log('      6/6: constant-time compare, wrong length never throws, absent secret never matches');
+});
+
+await check('ROUTER api/handler.js: /v1/projects + /health public; 404; /v1/sync + /diag secret-gated', () => withDb(async (db) => {
+  const prev = process.env.ENGINE_MANUAL_SECRET;
+  process.env.ENGINE_MANUAL_SECRET = 'unit-test-secret-not-real';
+  try {
+    const mock = createMockGitHub({ graphql: pinOk([]), repos: {} });
+    const router = createRouter({ db: () => db, github: () => mock.github });
+    const r = (method, url, headers = {}) => call(router, { method, url, headers }, {});
+
+    const projects = await r('GET', '/v1/projects');
+    assert.equal(projects.status, 200);
+    assert.equal(projects.headers['access-control-allow-origin'], '*');
+    assert.ok(Array.isArray(projects.json.projects), 'payload served through the router');
+
+    const health = await r('GET', '/health');
+    assert.equal(health.status, 200);
+    assert.deepEqual(Object.keys(health.json).sort(), ['lastSuccess', 'status']);
+
+    const notFound = await r('GET', '/nope');
+    assert.equal(notFound.status, 404);
+    assert.equal(notFound.headers['access-control-allow-origin'], '*', 'CORS even on 404');
+
+    const noSecret = await r('POST', '/v1/sync');
+    assert.equal(noSecret.status, 403);
+    const wrongSecret = await r('POST', '/v1/sync', { 'x-engine-secret': 'nope' });
+    assert.equal(wrongSecret.status, 403);
+    assert.equal((await db.query(`SELECT count(*)::int AS n FROM sync_runs`)).rows[0].n, 0,
+      'no sync may run without the secret');
+
+    const diagNo = await r('GET', '/diag');
+    assert.equal(diagNo.status, 403);
+
+    const diag = await r('GET', '/diag', { 'x-engine-secret': 'unit-test-secret-not-real' });
+    assert.equal(diag.status, 200);
+    assert.deepEqual(Object.keys(diag.json).sort(), ['caCert', 'db', 'node', 'schema']);
+    assert.equal(diag.json.caCert.present, true, 'certificate file present');
+    assert.ok(diag.json.caCert.bytes > 0, 'certificate has bytes');
+    assert.equal(diag.json.schema.present, true, 'contract schema present');
+    assert.ok(typeof diag.json.schema.id === 'string' && diag.json.schema.id.length > 0, 'schema $id');
+    assert.equal(diag.json.db.set, false, 'SUPABASE_ENGINE_DB_URL is intentionally unset in tests');
+    assert.ok(!('host' in diag.json.db), 'the DB host is never reported');
+    assert.ok(!diag.raw.includes('supabase.com') && !diag.raw.includes('postgresql://'),
+      'no URL material anywhere in the /diag body');
+
+    const viaDest = await r('GET', '/api/handler/health'); // rewrite destination form
+    assert.equal(viaDest.status, 200);
+    console.log('      200/200/404+CORS; 403/403/403 (0 runs); /diag = cert bytes + schema id, no host');
   } finally {
     if (prev === undefined) delete process.env.ENGINE_MANUAL_SECRET;
     else process.env.ENGINE_MANUAL_SECRET = prev;
