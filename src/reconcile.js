@@ -81,7 +81,7 @@ async function unpublish(db, repoId, reason, isPrivate) {
   return r.rows.length > 0;
 }
 
-export async function applyRunChanges({ db, pin, checks }) {
+export async function applyRunChanges({ db, pin, checks, beforePublish = null }) {
   const settings = (await db.query(`SELECT publish_enabled FROM settings WHERE singleton`)).rows[0];
   const killSwitch = settings ? settings.publish_enabled === false : false;
   const checkByRepo = new Map(checks.map((c) => [c.repoId, c.result]));
@@ -197,6 +197,13 @@ export async function applyRunChanges({ db, pin, checks }) {
     } else {
       notes.pin_state.missing_skipped = items.length === 0 ? 'empty' : 'partial';
     }
+  }
+
+  // ---- facts/evidence/pointer (step 6b): written BEFORE content publish so
+  // the assembled payload sees the NEW extraction. Hook is injected by
+  // runSync; without it (older call sites/tests) nothing changes.
+  if (typeof beforePublish === 'function') {
+    notes.extraction = await beforePublish();
   }
 
   // ---- content phase: only with the kill switch OFF. Validation happens in

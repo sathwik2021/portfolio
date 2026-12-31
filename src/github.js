@@ -1,6 +1,7 @@
-// github.js — minimal GitHub client (GraphQL pin list + REST per-repo check)
-// with an INJECTED fetch so tests run against a mock. No sleeping anywhere:
-// 429/5xx only produce a recorded reason + retryAfterSeconds.
+// github.js — GitHub client: GraphQL pin list + REST per-repo check + (6b)
+// read-only git tree and raw file contents, with an INJECTED fetch so tests
+// run against a mock. No sleeping anywhere: 429/5xx only produce a recorded
+// reason + retryAfterSeconds. Every request carries a timeout (step 6b).
 //
 // Trust rules (user change 4, round 1):
 //   * the pin list is trusted only on HTTP 200 with an EMPTY errors array —
@@ -54,6 +55,7 @@ export function createGitHub({
   login = 'sathwik2021',
   apiBase = 'https://api.github.com',
   graphqlUrl = 'https://api.github.com/graphql',
+  requestTimeoutMs = 20_000, // step 6b: EVERY GitHub request gets a timeout
 } = {}) {
   const baseHeaders = {
     Accept: 'application/vnd.github+json',
@@ -61,6 +63,14 @@ export function createGitHub({
     'X-GitHub-Api-Version': '2022-11-28',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
+
+  // AbortSignal.timeout on EVERY request (pin list, direct checks, tree,
+  // contents) — a FRESH signal per request, created at call time. An abort
+  // surfaces as a TimeoutError -> recorded as 'timeout' (same trust handling
+  // as a network error: changes nothing by itself).
+  // requestTimeoutMs = null/0 disables (tests inject their own fetch).
+  const sig = () => (requestTimeoutMs > 0 ? AbortSignal.timeout(requestTimeoutMs) : undefined);
+  const isTimeout = (err) => err?.name === 'TimeoutError' || err?.name === 'AbortError';
 
   // -> { ok:true, items, hasNextPage } | { ok:false, reason, status?, retryAfterSeconds? }
   async function pinnedList() {
@@ -70,9 +80,10 @@ export function createGitHub({
         method: 'POST',
         headers: { ...baseHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: PIN_QUERY, variables: { login } }),
+        signal: sig(),
       });
-    } catch {
-      return { ok: false, reason: 'network_error' };
+    } catch (err) {
+      return { ok: false, reason: isTimeout(err) ? 'timeout' : 'network_error' };
     }
     if (!res.ok) return { ok: false, reason: `http_${res.status}`, status: res.status, retryAfterSeconds: parseRetryAfter(res) };
     let body;
@@ -106,9 +117,11 @@ export function createGitHub({
   async function repoById(repoId) {
     let res;
     try {
-      res = await fetchImpl(`${apiBase}/repositories/${repoId}`, { headers: baseHeaders });
-    } catch {
-      return { kind: 'http_error', status: 0 };
+      res = await fetchImpl(`${apiBase}/repositories/${repoId}`, { headers: baseHeaders, signal: sig() });
+    } catch (err) {
+      return isTimeout(err)
+        ? { kind: 'http_error', status: 0, timeout: true }
+        : { kind: 'http_error', status: 0 };
     }
     if (res.status === 404) return { kind: 'not_found' };
     if (!res.ok) return { kind: 'http_error', status: res.status, retryAfterSeconds: parseRetryAfter(res) };
@@ -133,5 +146,51 @@ export function createGitHub({
     };
   }
 
-  return { pinnedList, repoById };
+  // ---- step 6b: read-only file access, files as DATA -----------------------
+  // GET /repos/{fullName}/git/trees/{ref}?recursive=1  (one call per repo)
+  // -> { ok:true, entries:[{path,size}], truncated } | { ok:false, reason, status? }
+  async function gitTree(fullName, ref) {
+    const repoPart = String(fullName).split('/').map(encodeURIComponent).join('/');
+    let res;
+    try {
+      res = await fetchImpl(
+        `${apiBase}/repos/${repoPart}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
+        { headers: baseHeaders, signal: sig() });
+    } catch (err) {
+      return { ok: false, reason: isTimeout(err) ? 'timeout' : 'network_error' };
+    }
+    if (res.status === 404) return { ok: false, reason: 'not_found', status: 404 };
+    if (!res.ok) return { ok: false, reason: `http_${res.status}`, status: res.status, retryAfterSeconds: parseRetryAfter(res) };
+    let body;
+    try { body = await res.json(); } catch { return { ok: false, reason: 'bad_json', status: res.status }; }
+    if (!body || !Array.isArray(body.tree)) return { ok: false, reason: 'bad_shape', status: res.status };
+    const entries = body.tree
+      .filter((t) => t && t.type === 'blob' && typeof t.path === 'string')
+      .map((t) => ({ path: t.path, type: 'blob', size: Number.isFinite(t.size) ? t.size : 0 }));
+    return { ok: true, entries, truncated: !!body.truncated };
+  }
+
+  // GET /repos/{fullName}/contents/{path}?ref={ref} as RAW text
+  // (Accept: application/vnd.github.raw+json) — returned as a string, never
+  // executed, never parsed by GitHub beyond bytes.
+  // -> { ok:true, text } | { ok:false, reason, status? }
+  async function fileText(fullName, path, ref) {
+    const repoPart = String(fullName).split('/').map(encodeURIComponent).join('/');
+    const pathPart = String(path).split('/').map(encodeURIComponent).join('/');
+    let res;
+    try {
+      res = await fetchImpl(
+        `${apiBase}/repos/${repoPart}/contents/${pathPart}?ref=${encodeURIComponent(ref)}`,
+        { headers: { ...baseHeaders, Accept: 'application/vnd.github.raw+json' }, signal: sig() });
+    } catch (err) {
+      return { ok: false, reason: isTimeout(err) ? 'timeout' : 'network_error' };
+    }
+    if (res.status === 404) return { ok: false, reason: 'not_found', status: 404 };
+    if (!res.ok) return { ok: false, reason: `http_${res.status}`, status: res.status, retryAfterSeconds: parseRetryAfter(res) };
+    let text;
+    try { text = await res.text(); } catch { return { ok: false, reason: 'bad_body', status: res.status }; }
+    return { ok: true, text };
+  }
+
+  return { pinnedList, repoById, gitTree, fileText };
 }

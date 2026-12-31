@@ -3,9 +3,14 @@
 //   1. record the run (sync_runs), acquire the 'run' lease — a second
 //      concurrent run is blocked and recorded, nothing else happens;
 //   2. I/O phase OUTSIDE the transaction: pin list + one direct REST check
-//      per published repo (direct checks run whatever the pin-list result);
+//      per published repo (direct checks run whatever the pin-list result)
+//      + deterministic extraction (step 6b) from the TRUSTED pin list only:
+//      key-gated on (head_sha, extractor_version), time-budgeted (no new
+//      repo after 180 s), every GitHub request timed out; a failed or
+//      timed-out extraction changes nothing (previous stack keeps serving);
 //   3. ONE transaction: lease guard (token + not expired + not released,
-//      row locked FOR UPDATE) -> reconcile writes -> content publish.
+//      row locked FOR UPDATE) -> reconcile writes -> facts/evidence/pointer
+//      (successful extractions only) -> content publish.
 //      If the guard fails, EVERYTHING rolls back: a stale worker writes
 //      nothing;
 //   4. record the outcome (status/notes) and release the lease — success and
@@ -18,6 +23,7 @@ import {
   RUN_LEASE, acquireLease, releaseLease, guardLeaseForPublish,
 } from './lease.js';
 import { applyRunChanges } from './reconcile.js';
+import { runExtraction, writeFacts } from './extract.js';
 
 export class LeaseError extends Error {}
 
@@ -55,12 +61,27 @@ export async function runSync({ db, github, trigger = 'schedule' }) {
       checks.push({ repoId: p.repo_id, result: await github.repoById(p.repo_id) });
     }
 
+    // ---- extraction (step 6b): trusted pin list only, key-gated, budgeted.
+    // I/O happens here (outside the transaction, like every other fetch);
+    // the WRITES happen below inside the lease-guarded transaction.
+    let extraction = null;
+    if (pin.ok && pin.items.length > 0) {
+      extraction = await runExtraction({ db, github, pins: pin.items });
+    }
+
     // ---- atomic state change
     let notes;
     await withTransaction(db, async () => {
       const guard = await guardLeaseForPublish(db, { resource: RUN_LEASE, token: lease.token });
       if (!guard.ok) throw new LeaseError(`lease guard failed: ${guard.reason}`);
-      notes = await applyRunChanges({ db, pin, checks });
+      // facts/evidence/pointer are written BEFORE content publish (same
+      // transaction), so the payload assembled below serves the new stack.
+      notes = await applyRunChanges({
+        db, pin, checks,
+        beforePublish: async () => (extraction
+          ? await writeFacts(db, extraction)
+          : { skipped: pin.ok ? 'empty_pin_list' : 'pin_untrusted' }),
+      });
     });
 
     const publishedCount = (await db.query(

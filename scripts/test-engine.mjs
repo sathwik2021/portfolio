@@ -39,6 +39,18 @@ import {
   REAL_PIN_SHAPE,
 } from './mock-github.mjs';
 
+// Step 6b: run every check AS THE ENGINE ROLE (SET ROLE in openTestDb after
+// migrations) so a missing grant fails here instead of on the real database —
+// the missing facts DELETE slipped past owner-run tests until the first real
+// 6b extraction. curation/settings are USER-managed (S6: engine has SELECT
+// only), so fixture writes to them run as owner, like the user's SQL editor.
+process.env.ENGINE_ROLE_TEST = '1';
+
+async function asOwner(db, fn) {
+  await db.query('RESET ROLE');
+  try { return await fn(); } finally { await db.query('SET ROLE engine'); }
+}
+
 let passed = 0;
 let failed = 0;
 async function check(name, fn) {
@@ -94,9 +106,9 @@ async function seedRepo(db, {
       description, published ? 'published' : 'unpublished', published ? null : reason,
       order, payload ? JSON.stringify(payload) : null, factsHead, factsExt, headSha]);
   if (slug || withCuration) {
-    await db.query(
+    await asOwner(db, () => db.query( // curation is user-managed, engine: SELECT only
       `INSERT INTO curation (repo_id, slug, sort_order, hidden) VALUES ($1, $2, $3, $4)`,
-      [id, slug, order, hidden]);
+      [id, slug, order, hidden]));
   }
 }
 
@@ -263,7 +275,7 @@ await check('FACTS: stale technology leaves the API after regeneration — paylo
   await setPointer(db, 111, 'shaA', '1');
   await publishProjectPayloads(db);
   const before = await getPayload(db, 111);
-  assert.deepEqual(before.stack, ['React', 'Vue']);
+  assert.deepEqual(before.stack, ['Vue', 'React'], 'languages first (owner change 4)');
 
   // regeneration at head B without Vue: new rows + pointer moves (only a
   // SUCCESSFUL extraction moves it)
@@ -306,13 +318,13 @@ await check('FACTS: extraction pending or FAILED keeps the previous stack (rows 
   await seedFacts(db, 111, 'shaB', '1', ['React']);
   await publishProjectPayloads(db);
   const after = await getPayload(db, 111);
-  assert.deepEqual(after.stack, ['React', 'Vue'], 'previous stack must keep serving');
+  assert.deepEqual(after.stack, ['Vue', 'React'], 'previous stack must keep serving (language first)');
   console.log(`      pending/failed: stack stayed ${JSON.stringify(after.stack)} (pointer still shaA)`);
 }));
 
 await check('FACTS: curated curation.stack wins regardless of the pointer (curated path unaffected)', () => withDb(async (db) => {
   await seedRepo(db, { id: 111, slug: 'alpha', withCuration: true });
-  await db.query(`UPDATE curation SET stack = '["Curated","Tech"]'::jsonb WHERE repo_id = 111`);
+  await asOwner(db, () => db.query(`UPDATE curation SET stack = '["Curated","Tech"]'::jsonb WHERE repo_id = 111`));
   await seedFacts(db, 111, 'shaA', '1', ['React', 'Vue']);
   await setPointer(db, 111, 'shaA', '1');
   await publishProjectPayloads(db);
@@ -335,11 +347,11 @@ await check('READ: serves ONLY the stored published payload (direct DB changes n
   // regeneration + curation change WITHOUT a publish: the API must not move
   await seedFacts(db, 111, 'shaB', '1', ['React']);
   await setPointer(db, 111, 'shaB', '1');
-  await db.query(`UPDATE curation SET description = 'SNEAKY' WHERE repo_id = 111`);
+  await asOwner(db, () => db.query(`UPDATE curation SET description = 'SNEAKY' WHERE repo_id = 111`));
 
   const r = await get(projectsHandler, { db });
   assert.equal(r.status, 200);
-  assert.deepEqual(r.json.projects[0].stack, ['React', 'Vue'], 'stored copy only');
+  assert.deepEqual(r.json.projects[0].stack, ['Vue', 'React'], 'stored copy only (language first)');
   assert.ok(!r.raw.includes('SNEAKY'), 'direct curation change must not appear before publish');
 
   await publishProjectPayloads(db); // now the publish transaction runs
@@ -358,7 +370,7 @@ await check('LAST GOOD: invalid new assembly never overwrites the stored payload
   assert.ok(good);
 
   // corrupt the source so the NEW assembly fails validation
-  await db.query(`UPDATE curation SET stack = '"not-an-array"'::jsonb WHERE repo_id = 111`);
+  await asOwner(db, () => db.query(`UPDATE curation SET stack = '"not-an-array"'::jsonb WHERE repo_id = 111`));
   const res = await publishProjectPayloads(db);
   assert.equal(res.invalid.length, 1, 'the bad project must be reported, not stored');
   assert.equal(res.invalid[0].repo_id, 111);
@@ -412,8 +424,10 @@ await check('KILL SWITCH: freezes content — no stored-payload write, no pin-dr
   await publishProjectPayloads(db);
   const before = await getPayload(db, 111);
 
-  await db.query(`UPDATE settings SET publish_enabled = false`); // kill switch engaged
-  await db.query(`UPDATE curation SET description = 'NEW DESC' WHERE repo_id = 111`);
+  await asOwner(db, async () => { // kill switch + curation are user-managed
+    await db.query(`UPDATE settings SET publish_enabled = false`); // kill switch engaged
+    await db.query(`UPDATE curation SET description = 'NEW DESC' WHERE repo_id = 111`);
+  });
 
   const mock = createMockGitHub({
     graphql: pinOk([pinNode(111, 'alpha', { description: 'FRESH GITHUB' })]),
@@ -437,7 +451,7 @@ await check('KILL SWITCH ON: privacy unpublish (private) STILL works while conte
   await seedRepo(db, { id: 111, slug: 'alpha' });
   await seedRepo(db, { id: 222, slug: 'beta' });
   await publishProjectPayloads(db);
-  await db.query(`UPDATE settings SET publish_enabled = false`);
+  await asOwner(db, () => db.query(`UPDATE settings SET publish_enabled = false`));
 
   const mock = createMockGitHub({
     graphql: pinOk([pinNode(111, 'alpha')]),

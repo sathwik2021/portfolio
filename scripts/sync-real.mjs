@@ -83,7 +83,8 @@ try {
       if (res.notes) {
         console.log(`notes: pin=${JSON.stringify(res.notes.pin)} privacy=${JSON.stringify(res.notes.privacy)}`);
         console.log(`       pin_state=${JSON.stringify(res.notes.pin_state)}`);
-        console.log(`       content: stored=${res.notes.content?.stored?.length ?? '?'} invalid=${JSON.stringify(res.notes.content?.invalid ?? [])} frozen=${res.notes.content?.frozen}`);
+        console.log(`       content: stored=${JSON.stringify(res.notes.content?.stored ?? [])} invalid=${JSON.stringify(res.notes.content?.invalid ?? [])} frozen=${res.notes.content?.frozen}`);
+        console.log(`       extraction=${JSON.stringify(res.notes.extraction ?? null)}`);
       }
 
       if (!res.ok) {

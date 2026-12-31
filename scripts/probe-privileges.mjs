@@ -12,6 +12,10 @@
 //   * ALLOW checks pass only if the statement succeeds
 //   * RLS proof: projects has RLS enabled with ZERO policies, so a plain
 //     SELECT returning rows proves BYPASSRLS is doing its documented job
+//   * step 6b delta (migrations/0006, user SQL 2026-12-31): engine may
+//     DELETE from facts ONLY — writeFacts replaces a repo's fact set on
+//     re-extraction. Every other DELETE remains denied; the matrix below
+//     asserts facts.del = true and del = false for every other public table.
 //
 // Run: node --env-file=.env.local scripts/probe-privileges.mjs
 import { createClient } from '../src/pg.js';
@@ -47,6 +51,8 @@ const checks = [
   // ---- must be DENIED (least privilege) ----
   ['DELETE from projects',            `DELETE FROM public.projects WHERE repo_id = -1`,                          'deny'],
   ['DELETE from leases',              `DELETE FROM public.leases WHERE resource = 'nope'`,                        'deny'],
+  ['DELETE from fact_evidence (6b)',  `DELETE FROM public.fact_evidence WHERE fact_id = -1`,                      'deny'],
+  ['DELETE from sync_runs',           `DELETE FROM public.sync_runs WHERE run_id = gen_random_uuid()`,            'deny'],
   ['TRUNCATE projects',               `TRUNCATE public.projects`,                                                 'deny'],
   ['UPDATE curation (kill the list)', `UPDATE public.curation SET updated_at = now() WHERE repo_id = -1`,          'deny'],
   ['UPDATE settings (kill switch!)',  `UPDATE public.settings SET publish_enabled = false`,                       'deny'],
@@ -77,6 +83,7 @@ const checks = [
   ['INSERT into jobs (rollback)',     `INSERT INTO public.jobs (repo_id, job_kind, status)
                                        SELECT repo_id, 'sync_repo', 'pending' FROM public.projects LIMIT 1`, 'allow'],
   ['INSERT model_daily_usage (rollb)',`INSERT INTO public.model_daily_usage (utc_day) VALUES ('2099-01-01')`,     'allow'],
+  ['DELETE from facts (6b replace)',  `DELETE FROM public.facts WHERE repo_id = -1`,                              'allow'],
 ];
 
 let pass = 0;
@@ -154,6 +161,7 @@ for (const r of matrix.rows) {
 const badMatrix = matrix.rows.filter((r) =>
   ['curation', 'settings'].includes(r.relname) ? (r.sel !== true || r.ins || r.upd || r.del || r.trn)
   : r.relname === 'schema_migrations' ? (r.sel || r.ins || r.upd || r.del || r.trn)
+  : r.relname === 'facts' ? (r.sel !== true || r.ins !== true || r.upd !== true || r.del !== true || r.trn)
   : (r.sel !== true || r.ins !== true || r.upd !== true || r.del || r.trn));
 if (badMatrix.length) {
   fail++;

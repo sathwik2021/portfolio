@@ -26,6 +26,15 @@ export async function migrationSqlFiles() {
 export async function openTestDb() {
   const db = await openMemoryDb();
   for (const { sql } of await migrationSqlFiles()) await db.exec(sql);
+  // Step 6b: suites opt in (ENGINE_ROLE_TEST=1) to run as the ENGINE ROLE —
+  // owner-run tests hid the missing facts DELETE grant until the first real
+  // extraction failed with "permission denied for table facts". Migrations
+  // above must stay owner (engine cannot CREATE/GRANT); everything after this
+  // line runs with exactly the engine's privileges, so any missing grant
+  // fails locally instead of on the real database. Fixture writes to the
+  // user-managed tables (curation/settings) switch back via asOwner() in the
+  // test files — the engine is denied those by design (S6).
+  if (process.env.ENGINE_ROLE_TEST === '1') await db.exec('SET ROLE engine');
   return db;
 }
 

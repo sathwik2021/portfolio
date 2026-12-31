@@ -18,6 +18,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Ajv from 'ajv';
+import { LANG_NAMES } from './vocab.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const schema = JSON.parse(await readFile(path.join(root, 'contract', 'v1.projects.schema.json'), 'utf8'));
@@ -66,17 +67,23 @@ export async function fetchAssemblyRows(db) {
 }
 
 // Facts for the recorded extraction pair only (cap 8), or [] when the pointer
-// was never set (never extracted).
+// was never set (never extracted). Owner change 4: languages ALWAYS come
+// first and are never cut by the cap — fetch all rows (bounded by the
+// vocabulary, never more than a few dozen), order languages first then A-Z
+// in JS, slice to 8 after the sort.
 export async function factsForRepo(db, row) {
   if (!row.facts_head_sha || !row.facts_extractor_version) return [];
   const r = await db.query(
     `SELECT value FROM facts
      WHERE repo_id = $1 AND kind = 'technology'
-       AND head_sha = $2 AND extractor_version = $3
-     ORDER BY value
-     LIMIT 8`,
+       AND head_sha = $2 AND extractor_version = $3`,
     [row.repo_id, row.facts_head_sha, row.facts_extractor_version]);
-  return r.rows.map((x) => x.value);
+  const values = r.rows.map((x) => x.value);
+  values.sort((a, b) => (
+    (LANG_NAMES.has(b) ? 1 : 0) - (LANG_NAMES.has(a) ? 1 : 0)
+    || (a < b ? -1 : a > b ? 1 : 0)
+  ));
+  return values.slice(0, 8);
 }
 
 // One contract project object from an assembly row + its fact values.
