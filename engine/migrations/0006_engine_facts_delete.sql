@@ -1,0 +1,31 @@
+-- 0006_engine_facts_delete.sql — step 6b: the engine REPLACES a repo's fact set.
+--
+-- WHY: writeFacts (src/extract.js) deletes a repo's previous facts + evidence
+-- and inserts the new set inside ONE transaction, so re-extraction at a new
+-- head_sha removes stale rows. 0005 (and paste-1-migrations.sql, applied to
+-- the real database 2026-12-29) granted SELECT, INSERT, UPDATE on facts but
+-- NOT DELETE. The first real 6b extraction therefore failed with
+--   permission denied for table facts
+-- and rolled back cleanly (nothing written; content, pointers and lease
+-- untouched). Local tests had missed it because they ran as the OWNER — the
+-- suites now run as role engine (ENGINE_ROLE_TEST=1 in openTestDb).
+--
+-- APPLIED TO THE REAL DATABASE BY THE USER in the Supabase SQL editor on
+-- 2026-12-31, together with the no-model decision
+-- (UPDATE settings SET model_enabled = false WHERE singleton = true).
+-- This file is the file-of-record so the repo matches production; re-running
+-- it locally is what gives the test suites the same privilege. GRANT is
+-- idempotent.
+GRANT DELETE ON public.facts TO engine;
+
+-- SCOPE (proved by scripts/probe-privileges.mjs, S6):
+--   * fact_evidence needs NO delete grant: its rows leave via FK
+--     ON DELETE CASCADE, which PostgreSQL performs with the privileges of the
+--     referencing table's owner — and the local engine-role suite exercises
+--     that cascade end-to-end (extraction replaces a fact set with evidence).
+--   * every OTHER delete stays DENIED: the engine still cannot delete
+--     projects, leases, sync_runs, jobs, curation, settings, or
+--     fact_evidence directly (probe matrix asserts facts.del = true and
+--     del = false everywhere else in public).
+--   * no new tables, no ALTER, no DEFAULT-PRIVILEGES widening: exactly one
+--     statement, on exactly one table.
