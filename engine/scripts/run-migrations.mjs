@@ -1,6 +1,6 @@
 // run-migrations.mjs — applies migrations/*.sql to a throwaway LOCAL Postgres
 // (PGlite, in-process, data dir .pglite/ inside the project, gitignored).
-// Nothing external is contacted; nothing is written outside D:\Documents\portfolio-engine.
+// Nothing external is contacted; nothing is written outside D:\Documents\Portfolio\engine.
 //
 // What this can test: the SQL executes on a real Postgres engine; constraints,
 // partial unique indexes, jsonb, DO blocks, RLS syntax.

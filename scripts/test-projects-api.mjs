@@ -24,7 +24,7 @@ import {
 import { PERSONAL_HERO, HERO_OVERRIDES, buildHeroProfiles } from "../src/hero-profiles.js";
 
 const SAMPLE_PATH = fileURLToPath(
-  new URL("../../portfolio-engine/contract/sample-projects.json", import.meta.url)
+  new URL("../engine/contract/sample-projects.json", import.meta.url)
 );
 const sample = () => JSON.parse(readFileSync(SAMPLE_PATH, "utf8"));
 

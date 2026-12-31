@@ -16,14 +16,14 @@
  *   /fail        500                             -> must fall back
  *   anything else 404                            -> must fall back
  *
- * The sample payload is read from the APPROVED contract in portfolio-engine
- * (read-only) so the mock can never drift from it. */
+ * The sample payload is read from the APPROVED contract in engine/ (this repo,
+ * read-only) so the mock can never drift from it. */
 import http from "node:http";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const SAMPLE_PATH = fileURLToPath(
-  new URL("../../portfolio-engine/contract/sample-projects.json", import.meta.url)
+  new URL("../engine/contract/sample-projects.json", import.meta.url)
 );
 
 const SLOW_MS = 12000; /* longer than the frontend's 8 s timeout */
