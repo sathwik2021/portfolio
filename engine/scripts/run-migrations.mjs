@@ -9,9 +9,9 @@
 // Supabase's Postgres version behaves the same. The anon probe below is a
 // local approximation, NOT a Supabase verification.
 import { PGlite } from '@electric-sql/pglite';
-import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { applyPendingMigrations } from '../src/migrate.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const migrationsDir = path.join(root, 'migrations');
@@ -21,39 +21,12 @@ console.log(`DB (throwaway, local): ${path.join(root, '.pglite')}`);
 const ver = await db.query('SELECT version() AS v');
 console.log(`Postgres: ${ver.rows[0].v}`);
 
-// bookkeeping table (needed before we can read it)
-await db.exec(`
-  CREATE TABLE IF NOT EXISTS schema_migrations (
-    version text PRIMARY KEY,
-    applied_at timestamptz NOT NULL DEFAULT now()
-  );`);
-
-const applied = new Set(
-  (await db.query('SELECT version FROM schema_migrations')).rows.map((r) => r.version)
-);
-const files = (await readdir(migrationsDir))
-  .filter((f) => f.endsWith('.sql'))
-  .sort();
-
-for (const file of files) {
-  if (applied.has(file)) {
-    console.log(`SKIP  ${file} (already applied)`);
-    continue;
-  }
-  const sql = await readFile(path.join(migrationsDir, file), 'utf8');
-  try {
-    await db.exec('BEGIN;');
-    await db.exec(sql);
-    await db.query('INSERT INTO schema_migrations (version) VALUES ($1)', [file]);
-    await db.exec('COMMIT;');
-    console.log(`APPLY ${file} ... OK`);
-  } catch (err) {
-    try { await db.exec('ROLLBACK;'); } catch { /* ignore */ }
-    console.log(`APPLY ${file} ... FAILED`);
-    console.log(String(err.message || err));
-    await db.close();
-    process.exit(1);
-  }
+// pending migrations (shared helper with scripts/validate-sample.mjs)
+try {
+  await applyPendingMigrations(db, { dir: migrationsDir, log: console.log });
+} catch {
+  await db.close();
+  process.exit(1);
 }
 
 // row counts as the owner

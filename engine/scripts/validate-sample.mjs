@@ -10,6 +10,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
+import { applyPendingMigrations } from '../src/migrate.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const schema = JSON.parse(await readFile(path.join(root, 'contract', 'v1.projects.schema.json'), 'utf8'));
@@ -58,6 +59,17 @@ if (dirtyOk === false) {
 
 // --- 3. payload assembled from the database validates ---------------------
 const db = new PGlite(path.join(root, '.pglite'));
+// A fresh checkout has no .pglite (gitignored): bring the schema up to date
+// ourselves instead of crashing on "relation does not exist".
+{
+  const appliedNow = await applyPendingMigrations(db, {
+    dir: path.join(root, 'migrations'),
+    log: (l) => console.log(`    ${l}`),
+  });
+  if (appliedNow.length) {
+    console.log(`    .pglite was missing/pending — applied ${appliedNow.length} migration(s) before checks 3-4`);
+  }
+}
 const asJson = (v) => (typeof v === 'string' ? JSON.parse(v) : v);
 const slugify = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 const deriveYears = (created, pushed) => {
